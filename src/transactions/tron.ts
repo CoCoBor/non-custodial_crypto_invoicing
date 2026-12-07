@@ -17,6 +17,7 @@ import { bandwidthBytes, signTronTx, type RefBlock, type SignedTronTx, type Tron
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
 import { openSecret, type SealedSecret } from "../security/secret-envelope.js";
+import { infoSchema, nowBlock, tronSavedTxFate, type TxInfo } from "./tron-saved-tx.js";
 
 // USDT (TRC-20) on Tron. A deposit is a fresh secp256k1 key per invoice.
 //
@@ -77,18 +78,6 @@ const TRANSFER_TOPIC = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4d
 const abi = AbiCoder.defaultAbiCoder();
 
 // ---------- Node reads ----------
-
-const blockSchema = z.object({
-  blockID: z.string().regex(/^[0-9a-f]{64}$/),
-  block_header: z.object({ raw_data: z.object({ number: z.number().int().nonnegative(), timestamp: z.number().int().positive() }) }),
-});
-
-async function nowBlock(api: TronApi, solid = false): Promise<RefBlock | undefined> {
-  const parsed = blockSchema.safeParse(await api.post(solid ? "/walletsolidity/getnowblock" : "/wallet/getnowblock", {}));
-  if (!parsed.success) return undefined;
-  const { number, timestamp } = parsed.data.block_header.raw_data;
-  return { number: BigInt(number), blockId: parsed.data.blockID, timestamp };
-}
 
 type ChainFees = {
   /** Sun burned per energy unit. */
@@ -200,57 +189,13 @@ async function transferEnergy(api: TronApi, contract: string, from: string, to: 
   return call.energy > 0n ? call.energy : undefined;
 }
 
-const infoSchema = z.object({
-  id: z.string(),
-  fee: z.number().int().nonnegative().optional(),
-  blockNumber: z.number().int().nonnegative(),
-  blockTimeStamp: z.number().int().positive(),
-  receipt: z.object({ result: z.string().optional() }).optional(),
-  log: z
-    .array(z.object({ address: z.string(), topics: z.array(z.string()).optional(), data: z.string().optional() }))
-    .optional(),
-});
-type TxInfo = z.infer<typeof infoSchema>;
-
 /** null: the node does not know it (yet). undefined: the lookup failed. */
-async function txInfo(api: TronApi, txid: string, solid: boolean): Promise<TxInfo | null | undefined> {
-  const reply = await api.post(solid ? "/walletsolidity/gettransactioninfobyid" : "/wallet/gettransactioninfobyid", { value: txid });
+async function txInfo(api: TronApi, txid: string): Promise<TxInfo | null | undefined> {
+  const reply = await api.post("/wallet/gettransactioninfobyid", { value: txid });
   if (reply !== null && typeof reply === "object" && Object.keys(reply).length === 0) return null;
   const parsed = infoSchema.safeParse(reply);
   if (!parsed.success || parsed.data.id !== txid) return undefined;
   return parsed.data;
-}
-
-type SavedTxFate =
-  | { fate: "landed"; info: TxInfo }
-  | { fate: "can_land" }
-  | { fate: "wait"; reason: string }
-  | { fate: "lost" };
-
-/**
- * What became of a saved transaction. "lost" needs proof: the solidified
- * head, read first, is `lostMarginMs` past its expiration, and a lookup made
- * after that still finds it in no solidified block. A lookup made before the
- * head is no proof: the block holding it may be solidified in between, or
- * come from a provider's node behind the one that answered the head.
- */
-async function savedTxFate(api: TronApi, signed: { txid: string; expiration: number }, lostMarginMs: number): Promise<SavedTxFate> {
-  const wait = (reason: string): SavedTxFate => ({ fate: "wait", reason });
-  const info = await txInfo(api, signed.txid, true);
-  if (info === undefined) return wait("Tron transaction lookup failed");
-  if (info !== null) return { fate: "landed", info };
-
-  const solidHead = await nowBlock(api, true);
-  if (solidHead === undefined) return wait("Tron solidified block unavailable");
-  if (solidHead.timestamp <= signed.expiration) return { fate: "can_land" };
-  if (solidHead.timestamp <= signed.expiration + lostMarginMs) {
-    return wait(`Tron transaction ${signed.txid} expired; waiting ${lostMarginMs} ms past its expiration before rebuilding it`);
-  }
-
-  const again = await txInfo(api, signed.txid, true);
-  if (again === undefined) return wait("Tron transaction lookup failed");
-  if (again !== null) return { fate: "landed", info: again };
-  return { fate: "lost" };
 }
 
 /** Token units `to` received from the token's own Transfer logs in one transaction (optionally only from `from`). */
@@ -302,7 +247,7 @@ export async function getTronTokenPayments(
 
   const payments: ChainPayment[] = [];
   for (const txid of txids) {
-    const info = await txInfo(api, txid, false);
+    const info = await txInfo(api, txid);
     // Listed by the index but unknown to the node: the node lags, so the list may be incomplete.
     if (info === undefined || info === null) return undefined;
     if (info.receipt?.result !== "SUCCESS") continue;
@@ -691,7 +636,7 @@ async function followTopUp(ctx: Context, state: TronState): Promise<PayoutResult
     return pending("saved Tron top-up is missing", `The saved Tron payout is in its top-up phase without a top-up (a bug). ${stillAt(request)}`);
   }
   // Proof only from the solidified chain: those blocks can't be undone.
-  const found = await savedTxFate(api, topUp.signed, ctx.deps.lostMarginMs ?? DEFAULT_LOST_MARGIN_MS);
+  const found = await tronSavedTxFate(api, topUp.signed, ctx.deps.lostMarginMs ?? DEFAULT_LOST_MARGIN_MS);
   if (found.fate === "wait") return pending(found.reason);
   if (found.fate === "can_land") {
     await broadcast(api, topUp.signed);
@@ -720,7 +665,7 @@ async function followTopUp(ctx: Context, state: TronState): Promise<PayoutResult
 
   const depositKey = depositKeyOf(request);
   if (typeof depositKey !== "string") return depositKey;
-  const spent = BigInt(topUp.amount) + BigInt(found.info.fee ?? 0);
+  const spent = BigInt(topUp.amount) + BigInt(found.seen.fee ?? 0);
   return await sendTransfers(ctx, { ...state, topUp: { ...topUp, spent: spent.toString() } }, depositKey);
 }
 
@@ -739,7 +684,7 @@ async function followTransfers(ctx: Context, state: TronState): Promise<PayoutRe
     if (t.signed === undefined) {
       return pending("saved Tron transfer is not signed", `The saved Tron payout is in its transfer phase without a signed transfer (a bug). ${stillAt(request)}`);
     }
-    const found = await savedTxFate(api, t.signed, ctx.deps.lostMarginMs ?? DEFAULT_LOST_MARGIN_MS);
+    const found = await tronSavedTxFate(api, t.signed, ctx.deps.lostMarginMs ?? DEFAULT_LOST_MARGIN_MS);
     if (found.fate === "wait") {
       waiting ??= found.reason;
       continue;
@@ -749,7 +694,7 @@ async function followTransfers(ctx: Context, state: TronState): Promise<PayoutRe
       if (found.fate === "lost") expired.push(t);
       continue;
     }
-    const { info } = found;
+    const info = found.seen;
     if (info.receipt?.result !== "SUCCESS") {
       const outcome = info.receipt?.result ?? "no result";
       if (t.kind === "platform_fee") {
@@ -826,7 +771,7 @@ export async function sweepTronDeposit(request: AfterPayoutRequest, deps: TronPa
 
   if (state.sweep !== undefined) {
     const sweep = state.sweep;
-    const found = await savedTxFate(api, sweep.signed, deps.lostMarginMs ?? DEFAULT_LOST_MARGIN_MS);
+    const found = await tronSavedTxFate(api, sweep.signed, deps.lostMarginMs ?? DEFAULT_LOST_MARGIN_MS);
     if (found.fate === "wait") return waiting(found.reason);
     if (found.fate === "lost") return done();
     if (found.fate === "can_land") {

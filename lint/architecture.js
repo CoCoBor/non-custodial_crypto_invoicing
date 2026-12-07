@@ -332,6 +332,11 @@ export default {
       }),
       onlyInModule({ names: ["lockPrice"], message: ROUTES_QUOTE_VIA_COIN_QUOTE }),
     ),
+    "saved-tx-lookup-via-port": onlyInModule({
+      textPrefixes: ["eth_getTransactionReceipt", "eth_getTransactionByHash", "/walletsolidity/gettransactioninfobyid", "getSignatureStatuses"],
+      message:
+        "A saved transaction is looked up only in its chain's port file (src/transactions/evm-saved-tx.ts, tron-saved-tx.ts, sol-saved-tx.ts), whose answers go through savedTxFate in src/chains/saved-tx-fate.ts. Call evmSavedTxFate, tronSavedTxFate or solSavedTxFate and act on its verdict; never decide that a transaction is lost yourself.",
+    }),
     "payout-via-deposit-payout": onlyInModule({
       names: ["payoutSplit", "payIntoSwap", "seenDelivery", "hintSwapStart"],
       calls: [{ method: "payout" }],
