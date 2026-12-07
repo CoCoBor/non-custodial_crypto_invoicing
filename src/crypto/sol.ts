@@ -10,9 +10,6 @@ import {
   sealSecret,
 } from "../security/secret-envelope.js";
 
-// A new Solana key, as text: base58 of 64 bytes (32-byte private seed, then
-// the 32-byte public key). Phantom and Solflare "import private key" accept
-// this format, so stuck funds can be moved by hand if the payout code fails.
 async function generateSolKey(): Promise<{ address: string; secret: string }> {
   const seed = new Uint8Array(randomBytes(32));
   const signer = await createKeyPairSignerFromPrivateKeyBytes(seed);
@@ -33,9 +30,6 @@ async function generateSealedSolKey(purpose: SecretPurpose) {
   return { address, sealed: sealSecret(purpose, secret) };
 }
 
-// A fresh deposit address for one Solana invoice (SOL, USDT or USDC).
-// One address takes all three: a token payment lands in this wallet's
-// token account, which the payer's wallet creates.
 export async function generateSolAddress(): Promise<{
   address: string;
   encryptedPrivateKey: SealedSecret;
@@ -44,8 +38,6 @@ export async function generateSolAddress(): Promise<{
   return { address, encryptedPrivateKey: sealed };
 }
 
-// The gas wallet pays fees for USDT/USDC payouts. Its sealed key goes in
-// .env as SOL_GAS_WALLET_KEY (see src/scripts/create-sol-gas-wallet.ts).
 export async function generateSolGasWallet(): Promise<{
   address: string;
   sealedKeyForEnv: string;
@@ -54,7 +46,6 @@ export async function generateSolGasWallet(): Promise<{
   return { address, sealedKeyForEnv: formatSealedSecretForEnv(sealed) };
 }
 
-// One-line form for .env. readOptionalSealedSecret in config/env.ts reads it.
 export function formatSealedSecretForEnv(sealed: SealedSecret): string {
   return [
     String(sealed.keyVersion),

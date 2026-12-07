@@ -5,7 +5,6 @@ import { estimateBtcPayoutNetworkCost, payOutBtc } from "../transactions/btc.js"
 import type { ChainAdapter } from "./adapter.js";
 import { getBlockbookPayments, nowNodesBtcBlockbook, type BlockbookApi } from "./blockbook.js";
 
-/** Native BTC, deposits on P2PKH addresses. */
 export function createBtcAdapter(deps: { platformAddress: string; api?: BlockbookApi }): ChainAdapter {
   const api = deps.api ?? nowNodesBtcBlockbook;
   return {

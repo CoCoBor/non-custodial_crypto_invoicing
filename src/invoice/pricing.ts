@@ -6,19 +6,14 @@ import { ceilDivide } from "../money/format.js";
 import { isFreshFxRate } from "./fx-rates.js";
 import { decimalStrToBigInt, intToDecimalStr } from "./money.function.js";
 
-/** What an invoice is priced in: a fiat code or an asset id, lowercase. */
 export type PriceUnit = FiatCode | AssetId;
 
-/** The rates an invoice's coin amount was worked out with, as stored. */
 export type LockedRate = {
   locked_at: number;
-  /** USD per whole deposit coin; null when the price asset is the coin. */
   coin_price_usd: string | null;
   coin_price_usd_at: number | null;
-  /** Fiat units per USD: "1" (and no time) for USD; null for a crypto price. */
   fiat_per_usd: string | null;
   fiat_per_usd_at: number | null;
-  /** USD per whole price asset, for a crypto price in another coin. */
   price_asset_price_usd: string | null;
   price_asset_price_usd_at: number | null;
 };
@@ -32,7 +27,6 @@ function decimalsOf(unit: PriceUnit): number {
   return isFiatCode(unit) ? FIAT_CURRENCIES[unit] : cryptos[unit].decimal;
 }
 
-/** The price in the unit's smallest units (ISO 4217 minor units, or the asset's), exactly. */
 export function parsePriceAmount(unit: PriceUnit, text: string): bigint | undefined {
   const units = decimalStrToBigInt(text, decimalsOf(unit));
   return units !== undefined && units > 0n ? units : undefined;
@@ -46,12 +40,6 @@ function exactDecimal(text: string): { units: bigint; scale: bigint } | undefine
   return units > 0n ? { units, scale: 10n ** BigInt(fraction.length) } : undefined;
 }
 
-/**
- * Locks the rate for paying `priceUnits` of `unit` in `coin`: price unit →
- * USD → coin, rounded up once at the end so the payer is never asked for
- * less than the price. "no_price": the coin's or the price asset's USD price
- * is missing. "no_fx_rate": a fresh USD-to-fiat rate is missing.
- */
 export async function lockPrice(input: {
   unit: PriceUnit;
   priceUnits: bigint;
@@ -95,7 +83,6 @@ export async function lockPrice(input: {
 
   rate.coin_price_usd = coinPrice;
   rate.coin_price_usd_at = now;
-  // USD per price unit, as a fraction: 1 / (fiat per USD), or the asset's USD price.
   let usdPerUnit: { numerator: bigint; denominator: bigint };
   if (isFiatCode(unit)) {
     rate.fiat_per_usd = unitRate.rate;
@@ -116,7 +103,6 @@ export async function lockPrice(input: {
   return { amount, rate };
 }
 
-/** The invoice's price as shown to the merchant, the payer and the webhook. */
 export function priceView(invoice: { currency?: string | null; amount_fiat: string }) {
   const unit = parsePriceUnit(invoice.currency ?? undefined);
   const amount =
@@ -126,7 +112,6 @@ export function priceView(invoice: { currency?: string | null; amount_fiat: stri
   return { unit: unit ?? invoice.currency ?? "usd", amount };
 }
 
-/** The locked rate as shown; null until a coin is chosen, and on invoices made before rates were stored. */
 export function lockedRateView(rate: Partial<LockedRate> | null | undefined) {
   if (!rate?.locked_at) return null;
   return {

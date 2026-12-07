@@ -7,8 +7,6 @@ export type ResolveAll = (
 
 const resolveAll: ResolveAll = (hostname) => lookup(hostname, { all: true });
 
-// Addresses our server must never be made to call: its own machine, the
-// private network, cloud metadata (169.254.169.254) and reserved ranges.
 const privateRanges = new BlockList();
 for (const [network, prefix] of [
   ["0.0.0.0", 8],
@@ -44,11 +42,6 @@ function isPublicAddress(address: string): boolean {
   return !privateRanges.check(address, family === 4 ? "ipv4" : "ipv6");
 }
 
-/**
- * Whether a webhook may be sent to this URL: https, and every address the
- * name resolves to is public. The name is resolved again when the request is
- * made, so a name that changes in between (DNS rebinding) is not covered.
- */
 export async function isAllowedWebhookDestination(
   url: URL,
   resolve: ResolveAll = resolveAll,

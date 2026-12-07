@@ -1,4 +1,3 @@
-/** A swap record as stored on an invoice or a refund route. */
 export type StoredSwapRecord = {
   provider?: string | null;
   deposit_address?: string | null;
@@ -14,11 +13,6 @@ export type StoredSwapRecord = {
   destination_txids?: string[] | null;
 };
 
-/**
- * The swap as the merchant sees it (status view and webhooks); null when there
- * is none. amountIn and amountRefunded are in the coin paid, the others in
- * the receive coin, all in smallest units.
- */
 export function swapView(swap: StoredSwapRecord | null | undefined) {
   if (!swap?.deposit_address) return null;
   return {

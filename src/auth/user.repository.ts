@@ -43,7 +43,7 @@ export async function createMerchantAccount(): Promise<CreateMerchantAccount> {
       };
     } catch (error) {
       if (hasMongoErrorCode(error, 11000)) continue;
-      // Mongoose errors may include the document or credential values.
+      // WHY: a generic error: mongoose errors may include the document or credential values.
       throw new Error("Merchant account could not be created");
     }
   }
@@ -52,7 +52,6 @@ export async function createMerchantAccount(): Promise<CreateMerchantAccount> {
   );
 }
 
-/** A new account number for the merchant; the old one stops working. Shown once. */
 export async function rotateAccountNumber(userId: string): Promise<string | undefined> {
   for (let i = 0; i < 3; i++) {
     const accountNumber = generateAccountNumber();
@@ -69,7 +68,7 @@ export async function rotateAccountNumber(userId: string): Promise<string | unde
       return result.matchedCount === 1 ? accountNumber : undefined;
     } catch (error) {
       if (hasMongoErrorCode(error, 11000)) continue;
-      // Mongoose errors may include the document or credential values.
+      // WHY: a generic error: mongoose errors may include the document or credential values.
       throw new Error("Account number could not be replaced");
     }
   }

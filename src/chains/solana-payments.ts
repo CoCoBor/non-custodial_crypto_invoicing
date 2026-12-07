@@ -5,16 +5,8 @@ import { associatedTokenAccount, type SplToken } from "../transactions/sol.js";
 import type { ChainPayment } from "./adapter.js";
 import type { SolanaRpc } from "./solana-rpc.js";
 
-// Incoming payments to a Solana deposit, one per transaction. SOL: what the
-// deposit's own balance gained. A token: what the deposit's associated token
-// account for that mint gained; that is where wallets send it, and the only
-// account the payout spends from.
-//
-// Confirmations: 1 once the transaction is finalized (it can't roll back),
-// else 0. With required_confirmations 1 in cryptos.json, the watcher waits
-// for "finalized".
+// WHY: count only the deposit's associated token account: it is the only one the payout spends from.
 
-// More transactions than this at one address: the list may be incomplete.
 const MAX_SIGNATURES = 100;
 
 const base58 = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,88}$/);
@@ -48,7 +40,6 @@ const transactionSchema = z.object({
 });
 type ParsedTransaction = z.infer<typeof transactionSchema>;
 
-/** Every incoming payment to `owner` (SOL), or to its token account for `token`. undefined: the lookup failed or may be incomplete. */
 export async function getSolanaPayments(rpc: SolanaRpc, owner: string, token?: SplToken): Promise<ChainPayment[] | undefined> {
   if (!isAddress(owner)) return undefined;
   const watched = token === undefined ? owner : await associatedTokenAccount(owner, token.mint);
@@ -63,7 +54,6 @@ export async function getSolanaPayments(rpc: SolanaRpc, owner: string, token?: S
   }
 
   const payments: ChainPayment[] = [];
-  // Newest first from the node; the watcher wants them oldest first.
   for (const entry of [...listed.data].reverse()) {
     if (entry.err !== null && entry.err !== undefined) continue;
     const parsed = transactionSchema.safeParse(

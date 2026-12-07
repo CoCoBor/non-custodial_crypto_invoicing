@@ -46,8 +46,6 @@ function requireStatus(status: "active" | "pending_totp" | "totp_setup"): Reques
 
     const user = await findUserByUserId(userId);
 
-    // A full session needs TOTP on, so one made before TOTP was required
-    // can't skip setting it up.
     if (!user || (status === "active" && !user.totp_enabled)) {
       return res.status(401).json({
         error: {

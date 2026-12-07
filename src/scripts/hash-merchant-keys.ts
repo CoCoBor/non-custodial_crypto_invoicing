@@ -1,7 +1,3 @@
-// One-off: API keys used to be stored in plain text in users.merchant_key.
-// This stores each one as its keyed hash (so the key keeps working) and
-// removes the plain copy. Run once against the real database:
-//   npx tsx src/scripts/hash-merchant-keys.ts
 import { pathToFileURL } from "node:url";
 
 import type { Db } from "mongodb";
@@ -21,7 +17,6 @@ export async function hashPlainMerchantKeys(db: Db): Promise<number> {
 
   let converted = 0;
   for await (const user of withPlainKey) {
-    // A merchant who already made a new key has stopped using the old one.
     const changes = user.api_key_hash
       ? { $unset: { merchant_key: "" } }
       : {

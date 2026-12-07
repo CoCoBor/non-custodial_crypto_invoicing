@@ -73,12 +73,6 @@ function refuseUnlisted(froms: readonly InvoiceStatus[], change: AnyChange): voi
   }
 }
 
-/**
- * The update that changes the status. The status, its time, its log entry
- * and the watch window go in the same update, so a crash can't change one
- * without the others: the webhook pass announces each logged change
- * (src/webhooks/webhook-pass.ts).
- */
 function updateFor(from: InvoiceStatus, change: AnyChange): UpdateQuery<unknown> {
   const { to, at } = change;
   const $set: Record<string, unknown> = { ...change.set };

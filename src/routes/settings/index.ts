@@ -58,7 +58,6 @@ function saveAddress(field: "payout_addresses" | "refund_addresses") {
     if (!parsed.success) return invalidRequest(res);
     const { asset, address, totpCode } = parsed.data;
 
-    // An empty address clears it; anything else must be valid for the coin's chain.
     if (address !== "") {
       const check = checkPayoutAddress(asset, address);
       if (check === "unsupported") {
@@ -118,8 +117,6 @@ const webhookSchema = z.object({
   totpCode: z.unknown().optional(),
 });
 
-// Payment notifications carry order data: only to an https address, and
-// never with credentials in the URL.
 function isAcceptableWebhookUrl(text: string): boolean {
   try {
     const url = new URL(text);
@@ -140,7 +137,6 @@ settingsRouter.patch("/webhook-url", async (req, res) => {
 
   await User.updateOne({ user_id: userId }, { $set: { webhook_url: url } }).exec();
 
-  // The first URL also gets the signing secret, shown this once.
   let secret: string | undefined;
   if (url !== "") {
     const candidate = newWebhookSecret();

@@ -15,31 +15,27 @@ import type { BlockbookApi } from "./blockbook.js";
 import type { EvmRpc } from "./evm-rpc.js";
 import { getEvmPayments } from "./evm-payments.js";
 
-// One adapter family for every EVM chain: the native coin, and each
-// ERC-20/BEP-20 token with its contract from cryptos.json.
-
 export const EVM_CHAINS = {
   eth: {
     label: "ETH",
     chainId: 1n,
     nativeAsset: "eth",
-    maxGasPrice: 500_000_000_000n, // 500 gwei
+    maxGasPrice: 500_000_000_000n,
     gasWalletPurpose: "ethereum-gas-wallet-key",
-    lostAfterBlocks: 20n, // about 4 minutes at 12 s blocks
+    lostAfterBlocks: 20n,
   },
   bsc: {
     label: "BSC",
     chainId: 56n,
     nativeAsset: "bsc",
-    maxGasPrice: 100_000_000_000n, // 100 gwei
+    maxGasPrice: 100_000_000_000n,
     gasWalletPurpose: "bsc-gas-wallet-key",
-    lostAfterBlocks: 64n, // under a minute at 0.75 s blocks, about 3 minutes at 3 s
+    lostAfterBlocks: 64n,
   },
 } as const satisfies Record<string, EvmChain>;
 
 export type EvmChainName = keyof typeof EVM_CHAINS;
 
-/** The two network clients: JSON-RPC for payouts, a Blockbook indexer for payment listings. */
 export type EvmClients = { rpc: EvmRpc; index: BlockbookApi };
 
 function newDeposit(): ChainAdapter["newDeposit"] {
@@ -49,7 +45,6 @@ function newDeposit(): ChainAdapter["newDeposit"] {
   };
 }
 
-/** The chain's own coin: ETH on Ethereum, BNB (asset `bsc`) on BNB Smart Chain. */
 export function createEvmNativeAdapter(deps: EvmClients & { chain: EvmChainName; platformAddress: string | undefined }): ChainAdapter {
   const chain = EVM_CHAINS[deps.chain];
   const asset = chain.nativeAsset;
@@ -65,7 +60,6 @@ export function createEvmNativeAdapter(deps: EvmClients & { chain: EvmChainName;
   };
 }
 
-/** One ERC-20/BEP-20 token. Its gas is topped up from the chain's gas wallet. */
 export function createEvmTokenAdapter(
   deps: EvmClients & {
     chain: EvmChainName;

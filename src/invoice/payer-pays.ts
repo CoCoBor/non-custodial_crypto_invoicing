@@ -2,12 +2,6 @@ import type { AppDeps } from "../app.js";
 import type { AssetId } from "../assets/payout-address.js";
 import { parseFeeRate, payerPaysAskedAmount } from "../money/payout-split.js";
 
-/**
- * What the payer is asked to send for an invoice of `invoiceAmount` in
- * `coin`: the invoice amount, or in payer-pays mode the invoice amount plus
- * the platform fee plus the estimated network cost. "unsupported": payer-pays
- * with no estimate for this coin. undefined: the estimate is unavailable now.
- */
 export async function askedAmountFor(input: {
   coin: AssetId;
   invoiceAmount: bigint;

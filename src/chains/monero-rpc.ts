@@ -4,25 +4,14 @@ import https from "node:https";
 
 import { z } from "zod";
 
-// JSON-RPC client for monero-wallet-rpc (and monerod, which speaks the same
-// envelope on /json_rpc). No env import: tests build clients for local nodes.
-//
-// With --rpc-login, monero-wallet-rpc asks for HTTP digest auth (RFC 7616 /
-// 2617, qop "auth"), which fetch does not do, so it is done here: the first
-// call gets a 401 with the challenge, later calls reuse it with a rising
-// nonce count until the server issues a new nonce.
-//
-// The wallet (epee) keeps a nonce per TCP connection: an answer sent on
-// another connection is refused as stale. So each client talks over one
-// kept-alive socket (node:http, not fetch, whose pool may switch sockets).
+// WHY: monero-wallet-rpc ties the digest nonce to one TCP connection: keep one kept-alive node:http
+// socket (fetch's pool may switch sockets), or calls are refused as stale.
 
 export type MoneroRpcError = { code: number; message: string };
 
-/** `result` or the node's JSON-RPC error. */
 export type MoneroRpcAnswer = { result: unknown } | { error: MoneroRpcError };
 
 export type MoneroRpc = {
-  /** undefined: no usable reply (network, HTTP status, auth, or not JSON-RPC). Already logged. */
   call: (method: string, params?: Record<string, unknown>) => Promise<MoneroRpcAnswer | undefined>;
 };
 
@@ -36,7 +25,6 @@ export type DigestChallenge = {
 
 const md5 = (text: string) => createHash("md5").update(text).digest("hex");
 
-/** The Authorization header for one request (MD5 or MD5-sess, qop "auth"). */
 export function digestAuthorization(input: {
   username: string;
   password: string;
@@ -60,7 +48,6 @@ export function digestAuthorization(input: {
   );
 }
 
-/** The challenge to answer from a WWW-Authenticate value; MD5 preferred over MD5-sess. */
 function pickChallenge(header: string | null): DigestChallenge | undefined {
   if (!header) return undefined;
   const challenges = header
@@ -87,8 +74,7 @@ function pickChallenge(header: string | null): DigestChallenge | undefined {
   };
 }
 
-// Amounts are piconero (10^-12 XMR) sent as bare JSON integers, which can
-// pass 2^53. They travel as bigint here, both ways.
+// WHY: piconero amounts are bare JSON integers past 2^53; read through Number they would be corrupted.
 const BIGINT_MARK = `bigint-${randomBytes(8).toString("hex")}:`;
 
 function stringifyWithBigints(value: unknown): string {
@@ -97,7 +83,6 @@ function stringifyWithBigints(value: unknown): string {
   ).replace(new RegExp(`"${BIGINT_MARK}(-?[0-9]+)"`, "g"), "$1");
 }
 
-/** Integers beyond Number's exact range come back as bigint; everything else as JSON.parse gives it. */
 function parseWithBigints(text: string): unknown {
   return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) =>
     typeof value === "number" && !Number.isSafeInteger(value) && context?.source !== undefined && /^-?\d+$/.test(context.source)
@@ -112,10 +97,8 @@ const replySchema = z.union([
 ]);
 
 export function createMoneroRpc(options: {
-  /** e.g. http://127.0.0.1:18083/json_rpc */
   url: string;
   login?: { username: string; password: string };
-  /** Names the node in log lines. */
   label?: string;
   timeoutMs?: number;
 }): MoneroRpc {
@@ -124,8 +107,7 @@ export function createMoneroRpc(options: {
   const uri = new URL(url).pathname;
   let challenge: DigestChallenge | undefined;
   let nc = 0;
-  // One request at a time: the digest nonce count must rise in the order the
-  // server sees the requests, and the wallet serves one call at a time anyway.
+  // WHY: the digest nonce count must rise in the order the server sees requests: one call at a time.
   let queue: Promise<unknown> = Promise.resolve();
 
   const target = new URL(url);
@@ -175,7 +157,7 @@ export function createMoneroRpc(options: {
   }
 
   async function callNow(method: string, params: Record<string, unknown>): Promise<MoneroRpcAnswer | undefined> {
-    // Params can hold signed transactions and tx keys: never logged.
+    // WHY: params can hold signed transactions and tx keys: never log them.
     const body = stringifyWithBigints({ jsonrpc: "2.0", id: "0", method, params });
     try {
       let res = await post(body);

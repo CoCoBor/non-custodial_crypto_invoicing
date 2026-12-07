@@ -26,7 +26,6 @@ const receiptSchema = z.object({
 });
 export type Receipt = z.infer<typeof receiptSchema>;
 
-/** null: the node knows no receipt (not mined, or unknown). undefined: the lookup failed. */
 async function receiptOf(rpc: EvmRpc, txid: string): Promise<Receipt | null | undefined> {
   const reply = await rpc.call("eth_getTransactionReceipt", [txid]);
   if (reply === null) return null;
@@ -35,7 +34,6 @@ async function receiptOf(rpc: EvmRpc, txid: string): Promise<Receipt | null | un
   return parsed.data;
 }
 
-/** undefined: the lookup failed. */
 async function transactionKnown(rpc: EvmRpc, txid: string): Promise<boolean | undefined> {
   const reply = await rpc.call("eth_getTransactionByHash", [txid]);
   if (reply === null) return false;
@@ -44,14 +42,6 @@ async function transactionKnown(rpc: EvmRpc, txid: string): Promise<boolean | un
   return true;
 }
 
-/**
- * What became of a saved transaction from `sender`. "lost" needs proof: its
- * nonce was already used `lostAfterBlocks` blocks ago and, read after that,
- * the node knows neither its receipt nor the transaction. A nonce used more
- * recently may be our own transaction whose receipt the node can't serve yet
- * (a load-balanced provider's node behind the one that answered the nonce;
- * anvil under load).
- */
 export async function evmSavedTxFate(
   rpc: EvmRpc,
   chain: Pick<EvmChain, "label" | "lostAfterBlocks">,
@@ -64,7 +54,6 @@ export async function evmSavedTxFate(
     window: async () => {
       const latest = await quantity(rpc, "eth_getTransactionCount", [sender, "latest"]);
       if (latest === undefined) return { unavailable: `${chain.label} nonce of ${sender} unavailable` };
-      // A saved transfer can land only while its nonce is unused.
       if (BigInt(tx.nonce) >= latest) return "open";
 
       const head = await quantity(rpc, "eth_blockNumber", []);

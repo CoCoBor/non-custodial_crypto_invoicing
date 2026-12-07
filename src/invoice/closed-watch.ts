@@ -34,27 +34,13 @@ import {
 import { maxLossOf, refundToOf } from "./swap-payout.js";
 import { ROUTE_GRACE_MS } from "./watch-window.js";
 
-// The 7-day watch of a closed invoice's deposit, and refund routing: money
-// that is not the merchant's payout (partial money at expiry, money after a
-// cancel, expiry or completion) goes, F1 fees taken, to the merchant's refund
-// address, else their payout address, else it is held for a person. The rules
-// are in docs/domain.md ("Refund routing").
-
-// "failed" is watched only when it set watch_until: a refunded swap, whose
-// coins come back to the deposit. A failed payout leaves it null.
 const CLOSED = ["expired", "cancelled", "completed", "failed"] as const;
 
-// A closed deposit is looked at this often (a route in flight every pass):
-// each look is a chain lookup, and late money is not urgent.
 const LOOK_EVERY_MS = 5 * 60_000;
 
-// A route's states. processing: its payout is saved and not proven yet;
-// swapping: the deposit reached the swap provider, whose delivery is awaited.
 const IN_FLIGHT: readonly string[] = ["processing", "swapping"];
-// Every state in which the route's payout took the money from the deposit.
 const SWEPT: readonly string[] = ["paid", "swapping", "refunded"];
 
-/** Closed invoices whose deposit is due a look. */
 export async function closedInvoicesToWatch(now: number, assets: string[]) {
   return await Invoice.find({
     crypto: { $in: assets },
@@ -80,9 +66,7 @@ type StoredSwap = {
   receive_crypto: string;
   status: string;
   deadline?: string | null;
-  /** In the deposit coin. */
   amount_in?: string | null;
-  /** In the deposit coin; "0" when the provider named none (Exolix). */
   amount_refunded?: string | null;
   quote_response?: unknown;
 };
@@ -103,7 +87,6 @@ type StoredRoute = {
 
 type Destination =
   | { destination: string; source: "refund_address" | "payout_address" }
-  /** The spec's last step before "held": swap it into the merchant's receive coin. */
   | { source: "swap_to_receive_coin"; to: AssetId; recipient: string };
 
 type ClosedInvoice = {
@@ -114,7 +97,6 @@ type ClosedInvoice = {
   address: string;
   crypto: string;
   to_crypto?: string | null;
-  /** The merchant payout's swap, for a swap invoice. */
   swap?: StoredSwap | null;
   swap_max_loss_bps?: number | null;
   fee_rate?: string | null;
@@ -133,7 +115,6 @@ type ClosedInvoice = {
 
 export type ClosedWatchPorts = { now: () => number; chains: ChainRegistry; swap: SwapPort };
 
-/** One pass's view of a closed invoice; `version` follows this run's own writes. */
 type Watch = {
   invoice: ClosedInvoice;
   adapter: ChainAdapter;
@@ -148,8 +129,7 @@ async function loadClosed(invoiceId: string): Promise<ClosedInvoice | undefined>
     .select("+private.private_key +refund_routes.raw +swap.quote_response")
     .exec();
   if (!found) return undefined;
-  // From the document itself: toObject() hands back the key's bytes as BSON
-  // Binary, which Buffer.from turns into an empty buffer.
+  // WHY: read the key from the document: toObject() gives BSON Binary, which Buffer.from turns into an empty buffer.
   const depositKey = depositKeyOf(found);
   const invoice = found.toObject() as unknown as ClosedInvoice;
   if (invoice.watch_until == null) return undefined;
@@ -163,7 +143,6 @@ async function loadClosed(invoiceId: string): Promise<ClosedInvoice | undefined>
   };
 }
 
-/** One look at a closed invoice's deposit: record, account, route, or finish. */
 export async function watchClosedInvoice(invoiceId: string, adapter: ChainAdapter, ports: ClosedWatchPorts): Promise<void> {
   const invoice = await loadClosed(invoiceId);
   if (!invoice || invoice.watch_done) return;
@@ -187,8 +166,6 @@ export async function watchClosedInvoice(invoiceId: string, adapter: ChainAdapte
 
   const ready = readyToRoute(watch.payments, adapter.requiredConfirmations);
   if (ready.length > 0 && !graceOver) {
-    // A Tron sweep still to come takes TRX a new route would count as
-    // already at the deposit and top up too little for.
     if (invoice.after_payout_pending || invoice.refund_routes.some((r) => r.after_payout_pending)) return await save(watch, {});
     return await startRoute(watch, ready);
   }
@@ -199,16 +176,6 @@ export async function watchClosedInvoice(invoiceId: string, adapter: ChainAdapte
   await save(watch, { outcome: baseOutcome(watch) });
 }
 
-// ---------- Payments and what swept them ----------
-
-/**
- * The chain's list merged into what is recorded. A payment recorded only now,
- * after the invoice closed, is late (on_time false) whatever the provider's
- * time: it can no longer count toward the invoice. One first seen after the
- * watch ended is not recorded. A payment a payout carried stays recorded even if
- * the chain stops listing it; one still at the deposit that the chain no
- * longer lists was replaced, and is dropped.
- */
 function mergePayments(
   stored: LedgerPayment[],
   listed: ChainPayment[],
@@ -248,13 +215,11 @@ function mergePayments(
   return merged.sort((a, b) => a.first_seen_at - b.first_seen_at);
 }
 
-/** Every proven payout of this deposit and what it swept: destination, platform fee and network cost. */
 function sweepsOf(invoice: ClosedInvoice): Sweep[] {
   const sweeps: Sweep[] = [];
   const sent = invoice.transfers.filter(
     (t) => (t.payout ?? 0) === 0 && t.status === "confirmed" && DESTINATION_KINDS.has(t.kind),
   );
-  // A refunded swap's invoice is failed, but its payout swept the deposit too.
   if (invoice.status === "completed" || sent.length > 0) {
     sweeps.push({
       payout: 0,
@@ -275,21 +240,12 @@ function sweptBy(plan: PayoutCheckpoint["plan"]): bigint {
   return sent + plan.platformFee + plan.networkCost;
 }
 
-/** The outcome when nothing needs a person: "expired, partially paid" stays. */
 function baseOutcome(watch: Watch): string {
   return watch.invoice.status === "expired" && watch.payments.some((p) => p.on_time) ? "partially_paid" : "";
 }
 
-// ---------- Money that already paid its fee ----------
-
 const amountOf = (text: string | null | undefined) => (text && /^[0-9]+$/.test(text) ? BigInt(text) : 0n);
 
-/**
- * What a swap of this deposit sent back to it: on a refund or failure all it
- * took in (or less, when the provider names a smaller refund); on success the
- * part the provider names as refunded. That money paid its platform fee when
- * it went into the swap.
- */
 function cameBack(swap: StoredSwap | null | undefined): bigint {
   if (!swap) return 0n;
   const amountIn = amountOf(swap.amount_in);
@@ -305,22 +261,12 @@ function cameBack(swap: StoredSwap | null | undefined): bigint {
   }
 }
 
-/**
- * The money at the deposit that route `n` forwards with no platform fee: what
- * swaps sent back (the merchant payout's swap, and earlier fallback swaps),
- * less what earlier routes already forwarded fee-free. The fee is charged once
- * on every piece of money (owner decision 2026-11-19); money that never paid
- * it still does. Counted as amounts, not payments: a refund can't be told
- * apart from new money on chain.
- */
 function feePaidMoney(invoice: ClosedInvoice, n: number): bigint {
-  // A swap saved before ticket 15 refunded elsewhere, not to this deposit.
   const main = invoice.swap && refundToOf(invoice.swap.quote_response) === invoice.address ? cameBack(invoice.swap) : 0n;
   let left = main;
   for (const route of [...invoice.refund_routes].sort((a, b) => a.n - b.n)) {
     if (route.n >= n) break;
     if (SWEPT.includes(route.state)) {
-      // From its transfers: a `swept` saved before fix ticket H leaves out a swap deposit.
       const sentOn = invoice.transfers
         .filter((t) => t.payout === route.n && DESTINATION_KINDS.has(t.kind))
         .reduce((sum, t) => sum + BigInt(t.amount), 0n);
@@ -331,8 +277,6 @@ function feePaidMoney(invoice: ClosedInvoice, n: number): bigint {
   }
   return left;
 }
-
-// ---------- Where the money goes ----------
 
 async function refundDestination(watch: Watch): Promise<Destination | undefined> {
   const { invoice, adapter } = watch;
@@ -348,8 +292,6 @@ async function refundDestination(watch: Watch): Promise<Destination | undefined>
   const payout = merchant?.payout_addresses?.[adapter.asset];
   if (usable(payout)) return { destination: payout!, source: "payout_address" };
 
-  // Swap it into the receive coin, unless a swap to it already came back:
-  // the money of a refunded fallback swap is held, never swapped again.
   const to = invoice.to_crypto ?? "";
   const swapCameBack = invoice.refund_routes.some(
     (r) => r.source === "swap_to_receive_coin" && (r.state === "refunded" || r.state === "failed"),
@@ -365,8 +307,6 @@ function describeMoney(watch: Watch, payments: LedgerPayment[]): string {
   const txids = payments.map((p) => p.txid).join(", ");
   return `${totalOf(payments)} (smallest ${watch.adapter.asset} units) from payment(s) ${txids}`;
 }
-
-// ---------- Starting and following a route ----------
 
 async function startRoute(watch: Watch, ready: LedgerPayment[]): Promise<void> {
   const { invoice, adapter } = watch;
@@ -424,7 +364,6 @@ async function followRoute(watch: Watch, stored: StoredRoute): Promise<void> {
   await sendPayout({ slot, adapter: watch.adapter, depositKey, feeRate, ports: watch.ports });
 }
 
-/** A route whose deposit reached the swap: moves it on from the provider's status. */
 async function followRouteSwap(watch: Watch, stored: StoredRoute): Promise<void> {
   const { invoice } = watch;
   if (!stored.swap?.deposit_address) {
@@ -534,11 +473,7 @@ function routeSlot(watch: Watch, n: number, source: StoredRoute["source"]): Payo
     depositAddress: invoice.address,
     destinationKind: "refund_route",
     feeExempt: feePaidMoney(invoice, n),
-    // Forward whatever the deposit holds: a fixed minimum could never be met
-    // once a storage fee (TON) has taken part of it.
     minimumAmount: 1n,
-    // F1 with the expected network cost first; the chain's own dust or rent
-    // limit is the adapter's too_small.
     checkEstimateFirst: true,
     savedAt: stored?.started_at,
     saved: stored && checkpoint && {
@@ -575,8 +510,6 @@ async function recordRouteStep(watch: Watch, run: RouteRun, step: PayoutStep): P
       return true;
 
     case "too_small":
-      // Starting: nothing was sent and the money stays, marked. Following (a
-      // rebuild found less than before): the saved route can still land.
       await save(
         watch,
         run.following
@@ -595,7 +528,6 @@ async function recordRouteStep(watch: Watch, run: RouteRun, step: PayoutStep): P
         { payout: n, swept: run.swept() },
       ];
       watch.payments = assignPayments(watch.payments, sweeps);
-      // A swap route's deposit reached the provider: it is paid once delivered.
       const updated = await Invoice.updateOne(
         {
           invoice_id: invoice.invoice_id,
@@ -710,8 +642,6 @@ async function recordRouteSwapStep(
       set[`${p}settled_at`] = now;
       break;
     case "swap_refunded":
-      // The coins come back to the deposit as new money; refundDestination
-      // will not swap them again.
       set[`${p}state`] = "refunded";
       set[`${p}settled_at`] = now;
       break;
@@ -751,15 +681,11 @@ async function recordRouteSwapStep(
   return true;
 }
 
-// ---------- Ending the watch ----------
-
 async function finish(watch: Watch): Promise<void> {
   const { invoice } = watch;
   const left = stillAtDeposit(watch.payments);
   if (left.length === 0) return await save(watch, { watch_done: true, outcome: baseOutcome(watch) });
   const ended = `the 7-day watch ended (${new Date(invoice.watch_until).toISOString()})`;
-  // Dust is held too (owner decision 2026-11-19): the payer did pay it, and no
-  // second payment may ever come to lift it over the fees.
   const why =
     invoice.outcome === "too_small_to_forward"
       ? `${ended} with ${describeMoney(watch, left)} too small to forward: the fees and network cost would take it all.`
@@ -774,9 +700,6 @@ async function finish(watch: Watch): Promise<void> {
   });
 }
 
-// ---------- Saving ----------
-
-// Invoices that closed before watch_version existed have no such field.
 function versionIs(version: number) {
   return { watch_version: version === 0 ? { $in: [0, null] } : version };
 }
@@ -785,8 +708,6 @@ function changesWithOutcome(watch: Watch, outcome: string): Record<string, unkno
   return outcome === watch.invoice.outcome ? {} : { outcome };
 }
 
-// The status does not change here, so the status webhook can't carry an
-// outcome change: each one gets its own version and webhook.
 function outcomeBump(watch: Watch, outcome: string): Record<string, number> {
   return outcome === watch.invoice.outcome ? {} : { outcome_version: 1 };
 }

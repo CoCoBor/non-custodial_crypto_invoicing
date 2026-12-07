@@ -3,14 +3,6 @@ import type { AfterPayoutRequest, ChainRegistry } from "../chains/adapter.js";
 import { Invoice } from "../database/invoices.model.js";
 import { depositKeyOf, storeTransfers } from "./deposit-payout.js";
 
-// Work an adapter does after a payout is proven, which must not hold it up
-// (owner decision 2026-11-20: a Tron invoice is completed as soon as the
-// USDT transfers are final; the deposit's unused TRX goes back to the gas
-// wallet afterwards). The watcher marks it pending in the same update that
-// records `paid`, on the invoice (payout 0) or on the refund route. The
-// status never changes here.
-
-/** Assets whose adapter has work after a payout. */
 export function assetsWithAfterPayout(chains: ChainRegistry): string[] {
   return Object.values(chains)
     .filter((adapter) => adapter?.afterPayout !== undefined)
@@ -28,11 +20,6 @@ export async function invoicesAfterPayout(assets: string[]) {
     .exec();
 }
 
-/**
- * Asks the adapter once for each pending piece of work on this invoice. Each
- * save is a compare-and-set on the state the run read last; a transfer is
- * recorded, and the work closed, by one update with the same condition.
- */
 export async function runAfterPayouts(invoiceId: string, chains: ChainRegistry): Promise<void> {
   const invoice = await Invoice.findOne({ invoice_id: invoiceId })
     .select("+private.private_key +tx.raw +refund_routes.raw")
@@ -82,8 +69,6 @@ export async function runAfterPayouts(invoiceId: string, chains: ChainRegistry):
       console.warn(`Work after payout ${piece.payout ?? 0} pending (${result.reason}):`, invoiceId);
       continue;
     }
-    // watch_version: the closed-invoice watch rewrites `transfers` from its
-    // own copy, guarded by it.
     await Invoice.updateOne(unchanged(), {
       $set: { [piece.done]: false },
       $push: { transfers: { $each: storeTransfers(result.transfers, "confirmed", piece.payout) } },

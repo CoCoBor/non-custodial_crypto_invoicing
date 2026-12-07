@@ -1,5 +1,3 @@
-// The fiat currencies an invoice can be priced in, with their ISO 4217 minor
-// units (SIX ISO 4217 list one, published 2026-09-17). RUB is out of scope.
 export const FIAT_CURRENCIES = {
   usd: 2,
   eur: 2,

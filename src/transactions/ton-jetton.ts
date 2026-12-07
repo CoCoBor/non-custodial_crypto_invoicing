@@ -33,76 +33,25 @@ import {
   TX_LIFETIME_SECONDS,
 } from "./ton.js";
 
-// A jetton (USDT on TON) deposit: payment listing and payout.
-//
-// How a jetton moves:
-// - Each owner (a W5 wallet) has its own jetton wallet contract per jetton
-//   master; its address comes from the master's get_wallet_address. The
-//   deposit's tokens sit in the deposit's jetton wallet, not in the deposit.
-// - To send, the owner sends its jetton wallet a `transfer` message carrying
-//   TON for the fees. That jetton wallet sends `internal_transfer` to the
-//   receiver's jetton wallet (deploying it if needed), which credits the
-//   tokens, sends the receiver a notification if forward_ton_amount > 0, and
-//   the unused TON as `excesses` to the response_destination.
-// - internal_transfer is always bounceable (the contract decides): a
-//   receiver's jetton wallet that refuses sends the tokens back.
-//
-// The payout, in two phases, each saved before it is sent:
-// 1. top_up: the platform's TON gas wallet sends the deposit the TON its
-//    payout needs (non-bounceable: before its first payout the deposit has
-//    no code, and a bounceable message to it comes straight back).
-// 2. transfers: the deposit (deployed by this message if needed) sends its
-//    jetton wallet one `transfer` per receiver: destination, then platform.
-//    These are bounceable: they are commands, not deliveries. If the jetton
-//    wallet refuses one, its TON comes back and no token moved.
-//    response_destination is the deposit itself: unused TON stays there,
-//    and a later payout from it tops up only what is missing (as on EVM).
-//    (So before fix ticket F; a payout that tops up now sweeps: see below.)
-// "Paid" is proven by the receivers' jetton wallets: the transaction in
-// which each one credited the planned amount.
-//
-// Since fix ticket F (owner option A), a payout that topped up the deposit
-// names the gas wallet as response_destination, and its last transfer
-// carries all the TON left at the deposit: every nanoton the jetton
-// transfers do not use returns to the gas wallet as `excesses` in the same
-// cascade of messages (the sweep, recorded as gas_sweep). The merchant is
-// charged the measured cost of the payout, not the TON sent along.
+// WHY: jetton `transfer` commands are bounceable, so a refused one returns its TON; only the gas
+// top-up to the deposit is non-bounceable (ADR 0001).
 
-// TON attached to each jetton transfer. The emulator's mainnet config used
-// about 2,000,000 per transfer to a receiver with no jetton wallet yet; the
-// rest comes back to the deposit.
 export const JETTON_TRANSFER_TON = 20_000_000n;
-// The deposit's own payout transaction: about 1,350,000 on the emulator for
-// a first payout (deploys the wallet, two messages).
 export const JETTON_DEPOSIT_FEE_BUDGET = 5_000_000n;
-// The gas wallet's own top-up transaction: about 513,000 on the emulator.
 export const GAS_WALLET_FEE_BUDGET = 2_000_000n;
-// What a payout really costs, measured on @ton/sandbox 0.45.0 (its default
-// config, a mainnet snapshot) for fix ticket F, 2026-11-19. The merchant is
-// charged these; the TON sent along beyond them comes back to the gas wallet.
-// - the gas wallet's own share: its top-up transaction (513,003) and taking
-//   in the two excesses (103,736);
 export const JETTON_GAS_WALLET_COST = 616_739n;
-// - the deposit's transaction with two jetton transfers, both jetton hops and
-//   the excesses sent back, to receivers whose jetton wallets exist;
 export const JETTON_TRANSFERS_COST = 1_797_748n;
-// - more when the deposit deploys itself in that transaction;
 export const JETTON_DEPOSIT_DEPLOY_COST = 430_599n;
-// - more per receiver whose jetton wallet the transfer deploys.
 export const JETTON_NEW_WALLET_COST = 974_433n;
-// The destination gets a transfer notification; services that credit
-// incoming jettons only on that notification would miss a transfer without it.
+// WHY: services that credit jettons only on the transfer notification would miss a payout without it.
 const DESTINATION_FORWARD_TON = 1n;
 
 const OP_TRANSFER = 0x0f8a7ea5;
 const OP_INTERNAL_TRANSFER = 0x178d4519;
 const OP_EXCESSES = 0xd53276db;
 
-// A full page is treated as a listing that may be missing some.
 const PAYMENT_LIST_LIMIT = 100;
-// The gas wallet tops up every jetton payout, so its history is long.
 const GAS_WALLET_TX_LIMIT = 100;
-// The deposit also receives every payer's transfer notification.
 const DEPOSIT_TX_LIMIT = 100;
 
 const TON_ASSET: AssetId = "ton";
@@ -114,15 +63,12 @@ export type TonJetton = { asset: AssetId; master: string; decimals: number };
 export type TonJettonDeps = {
   api: TonApi;
   jetton: TonJetton;
-  /** Our own config: a bad one makes the payout wait with a review note. */
   platformAddress: string;
   gasWalletKey: SealedSecret | undefined;
   getPrice: PricePort;
 };
 
 const text = (address: Address) => address.toString({ bounceable: false });
-
-// ---------- Get methods (toncenter v2 runGetMethod) ----------
 
 async function runGetMethod(api: TonApi, address: Address, method: string, stack: unknown[]) {
   const parsed = z
@@ -153,11 +99,9 @@ function stackNumber(item: unknown[] | undefined): bigint | undefined {
   }
 }
 
-// An owner's jetton wallet address never changes, so it is asked once.
 const jettonWalletCache = new Map<string, Address>();
 const JETTON_WALLET_CACHE_LIMIT = 10_000;
 
-/** The jetton wallet `master` gives `owner`. undefined: the lookup failed. */
 export async function jettonWalletOf(api: TonApi, master: Address, owner: Address): Promise<Address | undefined> {
   const key = `${master.toRawString()}|${owner.toRawString()}`;
   const cached = jettonWalletCache.get(key);
@@ -180,7 +124,6 @@ export async function jettonWalletOf(api: TonApi, master: Address, owner: Addres
   return wallet;
 }
 
-/** Tokens in a jetton wallet: 0 if it was never deployed. undefined: the lookup failed. */
 async function jettonBalance(api: TonApi, jettonWallet: Address): Promise<bigint | undefined> {
   const account = await getTonAccount(api, jettonWallet);
   if (account === undefined || account.state === "frozen") return undefined;
@@ -189,8 +132,6 @@ async function jettonBalance(api: TonApi, jettonWallet: Address): Promise<bigint
   const balance = stackNumber(stack?.[0] as unknown[] | undefined);
   return balance !== undefined && balance >= 0n ? balance : undefined;
 }
-
-// ---------- Reading transactions ----------
 
 function readTx(data: string) {
   let root: Cell;
@@ -202,7 +143,6 @@ function readTx(data: string) {
     return undefined;
   }
   const d = tx.description;
-  // Executed and committed: the code ran, and its state and messages stand.
   const ok =
     d.type === "generic" &&
     !d.aborted &&
@@ -213,7 +153,6 @@ function readTx(data: string) {
   return { tx, hash: root.hash().toString("hex"), ok, exitCode };
 }
 
-/** A jetton message body (transfer or internal_transfer): its query id and amount. */
 function readJettonBody(body: Cell, op: number): { queryId: bigint; amount: bigint } | undefined {
   try {
     const slice = body.beginParse();
@@ -232,7 +171,6 @@ async function locateResultTx(api: TonApi, source: Address, destination: Address
   );
   if (!parsed.success) return undefined;
   const read = readTx(parsed.data.data);
-  // Only the transaction that this very message started.
   const inMessage = read?.tx.inMessage?.info;
   if (inMessage?.type !== "internal" || !inMessage.src.equals(source) || inMessage.createdLt !== createdLt) {
     return undefined;
@@ -240,13 +178,7 @@ async function locateResultTx(api: TonApi, source: Address, destination: Address
   return read;
 }
 
-// ---------- Payment lookup ----------
-
-// One payment = one transaction in which the deposit's jetton wallet ran an
-// incoming internal_transfer and kept it. Only the real master's jetton
-// wallets and the master itself can make it accept one (its code checks
-// the sender), and the wallet's address commits to that code. A fake
-// jetton's transfers credit a different jetton wallet and are never read.
+// WHY: read credits only from the deposit's jetton wallet of the real master: a fake jetton credits another wallet.
 function readJettonCredit(data: string): ChainPayment | null | undefined {
   const read = readTx(data);
   if (read === undefined) return undefined;
@@ -257,13 +189,11 @@ function readJettonCredit(data: string): ChainPayment | null | undefined {
   return {
     txid: read.hash,
     amount: body.amount,
-    // TON has no reorgs: a transaction the API shows is final.
     confirmations: 1,
     seenAt: read.tx.now * 1000,
   };
 }
 
-/** For the invoice watcher: every jetton payment to a deposit. undefined = failed or possibly incomplete. */
 export async function getTonJettonPayments(
   api: TonApi,
   jetton: TonJetton,
@@ -289,8 +219,7 @@ export async function getTonJettonPayments(
     if (payment !== null) payments.push(payment);
   }
 
-  // Only payouts lower a jetton balance, so more than everything listed as
-  // received means the listing is missing a payment.
+  // WHY: the listing can miss payments: a balance above the listed sum means it is incomplete.
   const balance = await jettonBalance(api, wallet);
   if (balance === undefined) return undefined;
   const listed = payments.reduce((sum, p) => sum + p.amount, 0n);
@@ -301,9 +230,7 @@ export async function getTonJettonPayments(
   return payments;
 }
 
-// ---------- Network cost ----------
-
-/** `nanoton` in jetton units at the current USD prices, rounded up (the platform's favour). */
+// WHY: round up, in the platform's favour: the gas wallet's spend must be fully reimbursed.
 async function tonInTokenUnits(nanoton: bigint, jetton: TonJetton, getPrice: PricePort): Promise<bigint | undefined> {
   if (nanoton === 0n) return 0n;
   const [tonText, tokenText] = await Promise.all([getPrice(TON_ASSET, "usd"), getPrice(jetton.asset, "usd")]);
@@ -317,28 +244,16 @@ const depositNeeds = (transferCount: number) =>
   BigInt(transferCount) * JETTON_TRANSFER_TON + JETTON_DEPOSIT_FEE_BUDGET;
 const gasWalletSpend = (topUp: bigint) => (topUp === 0n ? 0n : topUp + GAS_WALLET_FEE_BUDGET);
 
-/**
- * Nanoton the merchant is charged for a payout that tops up (fix ticket F):
- * the measured cost, less the TON already at the deposit, which the last
- * transfer sends back with the rest. The gas wallet's own share is always
- * charged.
- */
 export function jettonPayoutCharge(input: { depositDeployed: boolean; newJettonWallets: number; depositTon: bigint }): bigint {
   const atDeposit =
     JETTON_TRANSFERS_COST + (input.depositDeployed ? 0n : JETTON_DEPOSIT_DEPLOY_COST) + BigInt(input.newJettonWallets) * JETTON_NEW_WALLET_COST;
   return (atDeposit > input.depositTon ? atDeposit - input.depositTon : 0n) + JETTON_GAS_WALLET_COST;
 }
 
-/**
- * Payer-pays estimate, in jetton units: a new deposit holding no TON, two
- * transfers to receivers that already hold the jetton, at today's prices.
- */
 export async function estimateTonJettonNetworkCost(deps: { jetton: TonJetton; getPrice: PricePort }) {
   const charged = jettonPayoutCharge({ depositDeployed: false, newJettonWallets: 0, depositTon: 0n });
   return await tonInTokenUnits(charged, deps.jetton, deps.getPrice);
 }
-
-// ---------- Saved state ----------
 
 const u64String = z.string().regex(/^(?:0|[1-9][0-9]*)$/);
 const signedSchema = z.object({
@@ -350,32 +265,20 @@ const stateSchema = z.object({
   v: z.literal(1),
   mode: z.literal("jetton"),
   phase: z.enum(["top_up", "transfers"]),
-  /** Nanoton the gas wallet plans to spend: the top-up plus its fee budget (what the merchant was charged before fix ticket F). */
   plannedGasSpend: u64String,
-  /** The deposit's seqno when the payout was planned: its transfers must use it. */
   depositSeqno: z.number().int().nonnegative(),
   topUp: z
     .object({
       gasWallet: z.string().regex(/^0:[0-9a-f]{64}$/),
       value: u64String,
       signed: signedSchema,
-      /** Once it landed: the gas wallet's transaction and what it really spent. */
       txHash: z.string().optional(),
       spent: u64String.optional(),
     })
     .optional(),
-  /** Phase transfers: the deposit's signed message. */
   deposit: signedSchema.optional(),
-  /**
-   * The gas wallet (raw form) the jetton transfers send unused TON to, the
-   * last transfer carrying all the deposit's TON (fix ticket F). Absent: the
-   * deposit is the response destination and keeps it (no top-up, or a payout
-   * saved before fix ticket F).
-   */
   sweepTo: z.string().regex(/^0:[0-9a-f]{64}$/).optional(),
-  /** Nanoton the merchant is charged for (fix ticket F); absent in payouts saved before it. */
   charged: u64String.optional(),
-  /** Destination first, then the platform (if it gets anything). */
   transfers: z
     .array(
       z.object({
@@ -400,7 +303,6 @@ function readState(raw: string): JettonState | undefined {
 }
 
 const hashOf = (boc: string) => Cell.fromBase64(boc).hash().toString("hex");
-// Unique per deposit: each signed message has its own seqno.
 const queryIdOf = (seqno: number, index: number) => BigInt(seqno) * 16n + BigInt(index);
 
 function checkpointOf(state: JettonState, depositAddress: string, platformFee: bigint, reimbursement: bigint): PayoutCheckpoint {
@@ -409,7 +311,6 @@ function checkpointOf(state: JettonState, depositAddress: string, platformFee: b
     transfers.push({
       kind: "gas_top_up",
       to: depositAddress,
-      // In nanoton. The others are in jetton units.
       amount: BigInt(state.topUp.spent ?? state.plannedGasSpend),
       txid: state.topUp.txHash ?? hashOf(state.topUp.signed.boc),
     });
@@ -418,11 +319,8 @@ function checkpointOf(state: JettonState, depositAddress: string, platformFee: b
   for (const t of state.transfers) {
     transfers.push({ kind: t.kind, to: t.owner, amount: BigInt(t.amount), txid: depositTxid });
   }
-  // networkCost in jetton units: the gas wallet's planned spend, converted.
   return { state: JSON.stringify(state), plan: { transfers, platformFee, networkCost: reimbursement } };
 }
-
-// ---------- Signing ----------
 
 function signTopUp(gasWallet: TonWallet, seqno: number, deploy: boolean, validUntil: number, deposit: Address, value: bigint): Signed {
   const signed = signW5External({
@@ -481,8 +379,6 @@ function signTransfers(input: {
   return { boc: signed.boc, seqno: input.seqno, validUntil: input.validUntil };
 }
 
-// ---------- The payout ----------
-
 type Context = {
   request: PayoutRequest;
   deps: TonJettonDeps;
@@ -490,7 +386,6 @@ type Context = {
   depositWallet: TonWallet;
   master: Address;
   what: string;
-  /** The saved payout's sweep destination, once known (see JettonState.sweepTo). */
   sweepTo?: Address;
 };
 
@@ -508,7 +403,6 @@ function stopped(ctx: Pick<Context, "request" | "what">, reason: string, transfe
   };
 }
 
-/** The TON jetton side of ChainAdapter.payout (src/chains/adapter.ts). Never touches the database. */
 export async function payOutTonJetton(request: PayoutRequest, deps: TonJettonDeps): Promise<PayoutResult> {
   const what = `${deps.jetton.asset} tokens`;
   const base = { request, what };
@@ -624,7 +518,6 @@ async function start(ctx: Context): Promise<PayoutResult> {
       return pending("the deposit holds less than the payout minimum");
     }
 
-    // Receivers whose jetton wallet this payout deploys cost more.
     let newJettonWallets = 0;
     for (const owner of [destination, platform]) {
       const wallet = await jettonWalletOf(api, ctx.master, owner);
@@ -633,7 +526,6 @@ async function start(ctx: Context): Promise<PayoutResult> {
       if (walletAccount.state !== "active") newJettonWallets += 1;
     }
 
-    // TON already at the deposit (a payer's, or left by an earlier payout) counts.
     const plan = async (transferCount: number) => {
       const needed = depositNeeds(transferCount);
       const topUp = needed > account.balance ? needed - account.balance : 0n;
@@ -650,7 +542,6 @@ async function start(ctx: Context): Promise<PayoutResult> {
       return { status: "too_small", reason: `${jetton.asset} payout is too small after the fee and the TON network cost` };
     }
     if (planned.split.platformFee + planned.reimbursement === 0n) {
-      // Nothing for the platform: one transfer, so less TON is needed.
       planned = await plan(1);
       if (planned === undefined) return pending(`no TON/${jetton.asset} price to convert the network cost`);
       if (planned.split === undefined) {
@@ -716,7 +607,6 @@ async function start(ctx: Context): Promise<PayoutResult> {
   }
 }
 
-/** Signs the deposit's transfers (its TON is there), saves, then sends. */
 async function sendTransfers(ctx: Context, state: JettonState, platformFee: bigint, reimbursement: bigint): Promise<PayoutResult> {
   const { api } = ctx.deps;
   const account = await getTonAccount(api, ctx.deposit);
@@ -781,17 +671,12 @@ async function followTopUp(ctx: Context, state: JettonState, platformFee: bigint
       );
     }
     if (paidExactly(landed.sent, ctx.deposit, value)) {
-      // Non-bounceable to our own deposit, so it is credited (ADR 0001);
-      // the transfers wait until it has been. A deployed deposit pays a
-      // little of it to receive it, so its balance is no proof.
       const message = landed.outgoing.find((m) => m.to.equals(ctx.deposit) && m.value === value && !m.bounce)!;
       const credit = await locateResultTx(api, gasAddress, ctx.deposit, message.createdLt);
       if (credit === undefined) return pending("waiting for the gas top-up to reach the deposit");
       const next: JettonState = { ...state, topUp: { ...topUp, txHash: landed.txHash, spent: landed.spent.toString() } };
       return await sendTransfers(ctx, next, platformFee, reimbursement);
     }
-    // That seqno went to another transaction (or ours sent nothing): this
-    // top-up can never land. Same value, the next free seqno, saved first.
     return await rebuildTopUp(ctx, state, platformFee, reimbursement);
   }
 
@@ -805,7 +690,6 @@ async function followTopUp(ctx: Context, state: JettonState, platformFee: bigint
     await sendTonMessage(api, topUp.signed.boc);
     return pending("gas top-up not landed yet; sent again");
   }
-  // Expired with its seqno unused: a new one with that seqno is safe.
   return await rebuildTopUp(ctx, state, platformFee, reimbursement);
 }
 
@@ -881,7 +765,6 @@ async function followTransfers(
     return pending("jetton transfers not landed yet; sent again");
   }
 
-  // Expired with its seqno unused: the same transfers, the same seqno.
   const walletState = readDepositWallet(account, ctx.depositWallet.contract);
   if ("problem" in walletState) return stopped(ctx, walletState.problem, topUpMoved(ctx, state));
   if (walletState.seqno !== saved.seqno) return pending("rebuild saw a different seqno");
@@ -909,7 +792,6 @@ type Delivery =
   | { kind: "in_flight" }
   | { kind: "problem"; problem: string };
 
-/** Follows one transfer from the deposit to the receiver's jetton wallet. */
 async function deliveryOf(
   ctx: Context,
   depositJettonWallet: Address,
@@ -1030,7 +912,6 @@ async function prove(
       notes.push(`Platform share of ${planned.amount} was not delivered as planned: ${why}. Deposit address ${ctx.request.depositAddress}.`);
     }
   }
-  // The unused TON each receiver's jetton wallet sent back to the gas wallet.
   for (const delivery of deliveries) {
     if (delivery.kind !== "delivered" || delivery.excess === undefined || sweepCtx.sweepTo === undefined) continue;
     const arrived = await locateResultTx(ctx.deps.api, delivery.excess.from, sweepCtx.sweepTo, delivery.excess.createdLt);

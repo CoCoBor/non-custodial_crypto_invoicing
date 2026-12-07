@@ -107,7 +107,6 @@ twoFactorRouter.post("/enable", requireTotpSetupSession, async (req, res) => {
     });
   }
 
-  // TOTP is on: swap the setup-only session for a full one.
   const oldToken = req.cookies?.session;
   if (oldToken) await deleteSession(oldToken);
 
@@ -178,8 +177,6 @@ twoFactorRouter.post("/verify", requirePendingTotpSession, async (req, res) => {
   res.status(200).json({ data: { requiresTwoFactor: false } });
 });
 
-// Replacing the authenticator: prove the current device, then confirm a code
-// from the new one. Until then the old device keeps working.
 twoFactorRouter.post("/replace/start", requireSession, async (req, res) => {
   const userId = req.session!.userId;
   if (!(await confirmTotpCode(userId, req.body?.totpCode, res))) return;

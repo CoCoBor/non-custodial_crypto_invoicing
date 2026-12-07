@@ -3,22 +3,14 @@ import { z } from "zod";
 import { env } from "../config/env.js";
 import type { ChainPayment } from "./adapter.js";
 
-/**
- * A Blockbook (/api/v2) endpoint: NOWNodes in production, a regtest shim in
- * tests. Both calls answer the parsed JSON reply, or undefined when the call
- * failed (already logged).
- */
 export type BlockbookApi = {
   get: (path: string) => Promise<unknown>;
-  /** Only for /sendtx/. The body is a signed transaction: never logged. */
   post: (path: string, body: string) => Promise<unknown>;
 };
 
 export function createBlockbookApi(options: {
   baseUrl: string;
-  /** Names the chain in log lines, e.g. "BTC". */
   label: string;
-  /** Defaults to the global fetch, looked up at call time. */
   fetcher?: typeof fetch;
 }): BlockbookApi {
   const { baseUrl, label } = options;
@@ -34,13 +26,11 @@ export function createBlockbookApi(options: {
           ...(body !== undefined && { "Content-Type": "text/plain" }),
         },
         signal: AbortSignal.timeout(10_000),
-        // A redirect would carry the api-key header to another host.
         redirect: "error",
         ...(body !== undefined && { body }),
       });
 
       if (!res.ok) {
-        // e.g. 400 {"error":"-26: txn-mempool-conflict"}. Worth seeing, and safe to log.
         console.warn(`${label} Blockbook ${method} failed:`, path, res.status, (await res.text()).slice(0, 300));
         return undefined;
       }
@@ -83,8 +73,6 @@ const paymentsPageSchema = z
         z.object({
           txid: z.string().regex(/^[0-9a-fA-F]{64}$/),
           confirmations: z.number().int().nonnegative(),
-          // Unix seconds: the block's time, or for a mempool transaction the
-          // time this Blockbook first saw it.
           blockTime: z.number().int().positive().optional(),
 
           vout: z.array(
@@ -103,14 +91,8 @@ const paymentsPageSchema = z
     { message: "Transaction details are missing" },
   );
 
-// A deposit address sees a handful of payments. A listing longer than this is
-// more likely a broken or hostile reply than a real history.
 const MAX_PAGES = 50;
 
-/**
- * Every transaction that paid `address` (BTC or LTC), with what it paid
- * there. undefined when any page fails, so a partial list is never returned.
- */
 export async function getBlockbookPayments(
   api: BlockbookApi,
   address: string,
@@ -133,7 +115,7 @@ export async function getBlockbookPayments(
 
     for (const transaction of data.transactions) {
       const txid = transaction.txid.toLowerCase();
-      // A new transaction can push older ones onto the next page.
+      // WHY: a new transaction pushes older ones onto the next page; without this a payment counts twice.
       if (seenTxids.has(txid)) continue;
       seenTxids.add(txid);
 

@@ -2,7 +2,6 @@ import type { Response } from "express";
 
 import type { CancelResult } from "../invoice/cancel.js";
 
-/** The same answers for the merchant's cancel and the payer's. */
 export function answerCancel(res: Response, invoiceId: string, result: CancelResult) {
   switch (result) {
     case "cancelled":

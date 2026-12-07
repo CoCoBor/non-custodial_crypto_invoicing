@@ -9,39 +9,22 @@ import type {
 import { User } from "../database/users.model.js";
 import type { SwapPort, SwapQuote, SwapRef } from "../swap/swap-port.js";
 
-// Paying a deposit into a swap, and proving the swap delivered. Used by
-// deposit-payout.ts, for the merchant payout and the refund route's swap to
-// the receive coin. Rules: docs/domain.md ("Swap mode").
-
-/** The merchant's max loss when neither the invoice nor the merchant has one (spec story 28). */
 export const DEFAULT_SWAP_MAX_LOSS_BPS = 50;
 
-// The chain adapter works out the exact amount only when it builds the
-// payout, and the provider needs that amount before it opens a deposit
-// address. So: quote an estimate, let the adapter plan, and if its plan sends
-// another amount, refuse its save (nothing is sent) and quote that amount.
+// WHY: the provider (EXACT_INPUT) must get exactly the quoted amount: a plan that sends another
+// amount is refused before its save, and that amount is quoted again.
 const QUOTE_ATTEMPTS = 3;
 
 export type SwapPayout =
-  /** The adapter's answer; `quote` is the one saved with its checkpoint, if any. */
   | { kind: "payout"; result: PayoutResult; quote: SwapQuote | undefined }
-  /** Fees, network cost or the provider's minimum would take it all. Nothing was sent. */
   | { kind: "too_small"; reason: string }
-  /** Not now; nothing was sent. `review` is a note for a person. */
   | { kind: "wait"; reason: string; review?: string };
 
-/** What the plan sends into the swap, or undefined if it is not one swap_deposit transfer. */
 function swapDepositOf(plan: PayoutCheckpoint["plan"]): bigint | undefined {
   const deposits = plan.transfers.filter((t) => t.kind === "swap_deposit");
   return deposits.length === 1 ? deposits[0]!.amount : undefined;
 }
 
-/**
- * Pays what the deposit holds (`received`, as recorded) into a new swap from
- * the adapter's asset to `to`, for `recipient`. `save` stores the checkpoint
- * together with the quote; it is called only for a plan that sends exactly the
- * quoted amount, so the provider (EXACT_INPUT) never gets a different one.
- */
 export async function payIntoSwap(input: {
   adapter: ChainAdapter;
   swap: SwapPort;
@@ -82,7 +65,6 @@ export async function payIntoSwap(input: {
       };
     }
 
-    // "none": the adapter stopped before planning (it waits, fails or finds it too small).
     const gate: { planned: bigint | undefined | "none"; saved: boolean } = { planned: "none", saved: false };
     const result = await adapter.payout({
       ...request,
@@ -116,24 +98,15 @@ export async function payIntoSwap(input: {
 }
 
 const isHex = (txid: string) => /^(0x)?[0-9a-fA-F]+$/.test(txid);
-// Hex hashes are compared without case or 0x (providers and indexers differ);
-// anything else (base58, base64) exactly.
 const sameTxid = (a: string, b: string) =>
   isHex(a) && isHex(b) ? a.toLowerCase().replace(/^0x/, "") === b.toLowerCase().replace(/^0x/, "") : a === b;
 
 export type Delivery =
   | { kind: "seen"; amount: bigint; txids: string[] }
   | { kind: "not_seen"; reason: string }
-  /** No way to look it up now (lookup failed, or no adapter for the receive coin). */
   | { kind: "unknown"; reason: string }
-  /** The receive coin's chain can never show it (Monero): a person must confirm it. */
   | { kind: "unverifiable"; reason: string };
 
-/**
- * The provider's delivery, as the receive coin's own chain shows it: the
- * payments to `recipient` whose txid is one the provider names, each with
- * the receive coin's required confirmations.
- */
 export async function seenDelivery(input: {
   chains: ChainRegistry;
   receiveAsset: string;
@@ -141,8 +114,6 @@ export async function seenDelivery(input: {
   deliveryTxids: string[];
 }): Promise<Delivery> {
   if (input.deliveryTxids.length === 0) return { kind: "not_seen", reason: "the provider names no delivery transaction" };
-  // Only the sender (the provider) can prove what a Monero transaction paid
-  // to an address outside our wallet, and it gives us no proof.
   if (input.receiveAsset === "xmr") {
     return {
       kind: "unverifiable",
@@ -167,7 +138,6 @@ export async function seenDelivery(input: {
   };
 }
 
-/** The swap record of a new swap (the invoice's `swap`, or a refund route's). */
 export function swapRecord(quote: SwapQuote, receiveAsset: string, recipient: string): Record<string, unknown> {
   return {
     provider: quote.provider,
@@ -185,7 +155,6 @@ export function swapRecord(quote: SwapQuote, receiveAsset: string, recipient: st
   };
 }
 
-/** The merchant's max loss for this invoice's swaps, in basis points (50-500). */
 export async function maxLossOf(invoice: { swap_max_loss_bps?: number | null; user_id: string }): Promise<number> {
   const valid = (bps: number | null | undefined): bps is number => Number.isInteger(bps) && bps! >= 50 && bps! <= 500;
   if (valid(invoice.swap_max_loss_bps)) return invoice.swap_max_loss_bps;
@@ -193,7 +162,6 @@ export async function maxLossOf(invoice: { swap_max_loss_bps?: number | null; us
   return valid(merchant?.swap_max_loss_bps) ? merchant.swap_max_loss_bps : DEFAULT_SWAP_MAX_LOSS_BPS;
 }
 
-/** Which swap a stored swap record is, for the port's status and start. */
 export function swapRefOf(swap: { provider?: string | null; deposit_address: string; provider_swap_id?: string | null }): SwapRef {
   return {
     provider: swap.provider ?? "",
@@ -202,12 +170,10 @@ export function swapRefOf(swap: { provider?: string | null; deposit_address: str
   };
 }
 
-/** The same for a quote that was just saved. */
 export function quoteRef(quote: SwapQuote): SwapRef {
   return { provider: quote.provider, depositAddress: quote.depositAddress, ...(quote.swapId !== undefined ? { swapId: quote.swapId } : {}) };
 }
 
-/** Tells the provider the deposit was sent. Only a hint: it finds the deposit without it. */
 export async function hintSwapStart(swap: SwapPort, ref: SwapRef, txid: string): Promise<void> {
   try {
     if (!(await swap.start({ ...ref, txid }))) console.warn("Swap provider did not take the deposit hint:", ref.depositAddress);
@@ -216,13 +182,11 @@ export async function hintSwapStart(swap: SwapPort, ref: SwapRef, txid: string):
   }
 }
 
-/** The refund address the provider was given, from its saved quote. */
 export function refundToOf(savedQuote: unknown): string | undefined {
   const request = (savedQuote as { quoteRequest?: { refundTo?: unknown } } | null)?.quoteRequest;
   return typeof request?.refundTo === "string" && request.refundTo ? request.refundTo : undefined;
 }
 
-/** The quote's minimum output; older swaps have it only in the saved quote. */
 export function minAmountOutOf(swap: { min_amount_out?: string | null; quote_response?: unknown }): bigint | undefined {
   const text = swap.min_amount_out || (swap.quote_response as { quote?: { minAmountOut?: unknown } } | null)?.quote?.minAmountOut;
   return typeof text === "string" && /^[0-9]+$/.test(text) ? BigInt(text) : undefined;

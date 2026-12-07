@@ -3,12 +3,6 @@ import { z } from "zod";
 import type { ChainPayment } from "./adapter.js";
 import { createBlockbookApi, type BlockbookApi } from "./blockbook.js";
 
-// Plain JSON-RPC has no "transactions of an address" call, and native coin
-// transfers leave no log, so EVM payments are listed from a Blockbook
-// indexer (NOWNodes in production). Token payments are its decoded Transfer
-// logs (`tokenTransfers`), kept only for the token's own contract.
-// Shapes: Blockbook's openapi.yaml (Tx, TokenTransfer, EthereumSpecific).
-
 export const nowNodesEthBlockbook = createBlockbookApi({
   baseUrl: "https://eth-blockbook.nownodes.io/api/v2",
   label: "ETH",
@@ -48,7 +42,6 @@ const pageSchema = z
             )
             .optional(),
           ethereumSpecific: z.object({
-            // 1 success, 0 failed, -1 pending.
             status: z.number().int().min(-1).max(1),
             internalTransfers: z
               .array(z.object({ from: z.string(), to: z.string(), value: units.optional() }))
@@ -63,17 +56,10 @@ const pageSchema = z
     { message: "Transaction details are missing" },
   );
 
-// A deposit address sees a handful of payments. A longer listing is more
-// likely a broken or hostile reply than a real history.
 const MAX_PAGES = 50;
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/**
- * Every transaction that paid `address`: in the native coin, or, with
- * `tokenContract`, in that token. undefined when any page fails, so a
- * partial list is never returned. A failed transaction pays nothing.
- */
 export async function getEvmPayments(
   api: BlockbookApi,
   address: string,
@@ -95,7 +81,7 @@ export async function getEvmPayments(
 
     for (const tx of data.transactions) {
       const txid = tx.txid.toLowerCase();
-      // A new transaction can push older ones onto the next page.
+      // WHY: a new transaction pushes older ones onto the next page; without this a payment counts twice.
       if (seen.has(txid)) continue;
       seen.add(txid);
       if (tx.ethereumSpecific.status === 0) continue;
@@ -105,8 +91,6 @@ export async function getEvmPayments(
         if (tx.value !== undefined && tx.vout[0]?.addresses?.some((a) => same(a, address))) {
           amount += BigInt(tx.value);
         }
-        // Coin sent to the deposit by a contract (e.g. an exchange's wallet).
-        // Only present when the indexer records internal transfers.
         if (tx.ethereumSpecific.status === 1) {
           for (const internal of tx.ethereumSpecific.internalTransfers ?? []) {
             if (same(internal.to, address) && internal.value !== undefined) amount += BigInt(internal.value);

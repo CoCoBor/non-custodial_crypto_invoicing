@@ -2,13 +2,7 @@ import { AbiCoder, id, sha256, SigningKey } from "ethers";
 
 import { evmFormOfTronAddress, tronAddressBytes } from "./tron-address.js";
 
-// Tron transactions, built and signed here rather than by the node, so a
-// node can't change what we sign. The wire format is protobuf
-// (java-tron protocol/core/Tron.proto and contract/*.proto); only the
-// fields we use are written. txID = sha256(raw_data bytes), and the
-// signature is secp256k1 over the txID: r ‖ s ‖ (recovery id + 27).
-
-// ---------- Minimal protobuf writer ----------
+// WHY: built and signed here, not by the node, so a node can't change what we sign.
 
 function varint(value: bigint): Buffer {
   if (value < 0n) throw new RangeError("negative varint");
@@ -37,9 +31,6 @@ function addressBytes(address: string): Buffer {
   return bytes;
 }
 
-// ---------- Building ----------
-
-/** The block a transaction refers to (TaPoS): it is valid only on a chain holding that block. */
 export type RefBlock = { number: bigint; blockId: string; timestamp: number };
 
 export type TronCall =
@@ -48,15 +39,12 @@ export type TronCall =
 
 export type SignedTronTx = {
   txid: string;
-  /** Full Transaction protobuf (raw_data + signature), hex: what /wallet/broadcasthex takes. */
   hex: string;
-  /** Unix ms after which no block can include it. */
   expiration: number;
 };
 
 const TRANSFER_SELECTOR = id("transfer(address,uint256)").slice(2, 10);
 
-/** ABI call data of transfer(to, amount), hex without 0x. */
 export function trc20TransferData(to: string, amount: bigint): string {
   const evmTo = evmFormOfTronAddress(to);
   if (evmTo === undefined) throw new Error(`not a Tron address: ${to}`);
@@ -85,15 +73,14 @@ function contractOf(call: TronCall): Buffer {
   return Buffer.concat([intField(1, type), bytesField(2, any)]);
 }
 
-/** raw_data bytes. `now` is the transaction's own timestamp (unix ms). */
 export function encodeRawData(call: TronCall, ref: RefBlock, expiration: number, now: number): Buffer {
   const blockId = Buffer.from(ref.blockId, "hex");
   if (blockId.length !== 32) throw new Error("block id must be 32 bytes");
   const number = Buffer.alloc(8);
   number.writeBigUInt64BE(ref.number);
   return Buffer.concat([
-    bytesField(1, number.subarray(6, 8)), // ref_block_bytes
-    bytesField(4, blockId.subarray(8, 16)), // ref_block_hash
+    bytesField(1, number.subarray(6, 8)),
+    bytesField(4, blockId.subarray(8, 16)),
     intField(8, BigInt(expiration)),
     bytesField(11, contractOf(call)),
     intField(14, BigInt(now)),
@@ -112,12 +99,10 @@ export function signTronTx(
   const signature = Buffer.concat([
     Buffer.from(sig.r.slice(2), "hex"),
     Buffer.from(sig.s.slice(2), "hex"),
-    Buffer.from([sig.v]), // 27 or 28
+    Buffer.from([sig.v]),
   ]);
   const hex = Buffer.concat([bytesField(1, raw), bytesField(2, signature)]).toString("hex");
   return { txid: txid.slice(2), hex, expiration: input.expiration };
 }
 
-// java-tron charges bandwidth for the serialized transaction plus 64 bytes
-// per contract for its result (MAX_RESULT_SIZE_IN_TX).
 export const bandwidthBytes = (signed: SignedTronTx) => BigInt(signed.hex.length / 2 + 64);

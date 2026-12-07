@@ -5,7 +5,6 @@ import { estimateLtcPayoutNetworkCost, payOutLtc } from "../transactions/ltc.js"
 import type { ChainAdapter } from "./adapter.js";
 import { getBlockbookPayments, nowNodesLtcBlockbook, type BlockbookApi } from "./blockbook.js";
 
-/** Native LTC, deposits on P2PKH (L...) addresses. */
 export function createLtcAdapter(deps: { platformAddress: string; api?: BlockbookApi }): ChainAdapter {
   const api = deps.api ?? nowNodesLtcBlockbook;
   return {

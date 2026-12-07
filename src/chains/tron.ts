@@ -12,16 +12,13 @@ import {
 import type { ChainAdapter } from "./adapter.js";
 import type { TronApi, TronTokenIndex } from "./tron-api.js";
 
-/** One TRC-20 token (USDT). Its fees are burned TRX, sent from the TRX gas wallet. TRX itself is not a deposit asset. */
 export function createTronTokenAdapter(deps: {
   asset: AssetId;
   api: TronApi;
   index: TronTokenIndex;
   platformAddress: string | undefined;
   gasWalletKey: SealedSecret | undefined;
-  /** TRX priced in the token, as decimal text. */
   trxPrice: () => Promise<string | undefined>;
-  /** Tests on a local node, where the real contract can't be placed, pass the test token's address. */
   contract?: string;
   txLifetimeMs?: number;
   lostMarginMs?: number;

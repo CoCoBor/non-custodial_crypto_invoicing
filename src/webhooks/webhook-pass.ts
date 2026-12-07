@@ -15,14 +15,9 @@ export type WebhookPorts = {
   post: typeof fetch;
 };
 
-// Waits after failed attempts 1-4; the 5th failure gives up.
 const RETRY_DELAYS_MS = [1, 5, 30, 120].map((minutes) => minutes * 60_000);
 const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 
-/**
- * Records new invoice statuses, outcome changes, paid refund routes and swap
- * status changes as events, then sends the events that are due.
- */
 export async function runWebhookPass(ports: WebhookPorts): Promise<void> {
   const now = ports.now();
   await recordStatusChanges(now);
@@ -33,40 +28,26 @@ export async function runWebhookPass(ports: WebhookPorts): Promise<void> {
   await deliverDueEvents(ports);
 }
 
-/**
- * The id status events had before they were numbered. Still used for the first
- * change found on an invoice written before status_log existed, so an event
- * recorded by the old code just before a deploy is not recorded twice.
- */
 export function statusEventId(invoiceId: string, from: string, to: string): string {
   return `${invoiceId}:${from}->${to}`;
 }
 
-/** The n-th status event of an invoice, counted from 1. */
 export function numberedStatusEventId(invoiceId: string, n: number): string {
   return `${invoiceId}:status:${n}`;
 }
 
-/**
- * One event per outcome change made without a status change. An outcome can
- * come back (too small, forwarded, too small again), so its id is the
- * invoice's outcome_version, which counts every such change.
- */
 export function outcomeEventId(invoiceId: string, outcomeVersion: number): string {
   return `${invoiceId}:outcome:${outcomeVersion}`;
 }
 
-/** One event per refund route, once it is paid. */
 export function refundRouteEventId(invoiceId: string, route: number): string {
   return `${invoiceId}:refund_route:${route}`;
 }
 
-/** One event per swap status change, counted by the swap's version. */
 export function swapEventId(invoiceId: string, swapVersion: number): string {
   return `${invoiceId}:swap:${swapVersion}`;
 }
 
-/** One event per status change of a refund route's swap (the fallback swap to the receive coin). */
 export function refundRouteSwapEventId(invoiceId: string, route: number, swapVersion: number): string {
   return `${invoiceId}:refund_route:${route}:swap:${swapVersion}`;
 }
@@ -115,7 +96,6 @@ type InvoiceSummary = {
   transfers?: { kind: string; txid: string; amount: string; status: string }[] | null;
 };
 
-// A token deposit's gas top-up, and the sweep of its unused gas, are in its chain's own coin.
 function transferAsset(kind: string, depositAsset: string): string {
   if (kind !== "gas_top_up" && kind !== "gas_sweep") return depositAsset;
   return cryptos[depositAsset as keyof typeof cryptos]?.chain.symbol ?? depositAsset;
@@ -165,8 +145,6 @@ async function hasWebhook(userId: string): Promise<boolean> {
   return Boolean(merchant?.webhook_url);
 }
 
-// Recording the same event id twice is a no-op, so a crash between recording
-// an event and marking it announced can't lose or duplicate it.
 async function recordEvent(event: {
   eventId: string;
   userId: string;
@@ -200,12 +178,6 @@ async function recordEvent(event: {
 
 type StatusChange = { from: string; to: string; logged: boolean };
 
-/**
- * The status changes not announced yet, in order. Code that changes a status
- * logs it in the same update (status_log); a change the log can't explain
- * (an operator's database edit, or one made before the log existed) shows as
- * a jump between two entries, or between the last one and the status.
- */
 function unannouncedChanges(invoice: {
   status?: string | null;
   notified_status?: string | null;
@@ -226,9 +198,6 @@ function unannouncedChanges(invoice: {
 
 const countIs = (count: number | null | undefined) => (count ? count : { $in: [0, null] });
 
-// Each change gets its own event, numbered in order. The events are recorded
-// before they are marked announced, and the same log always gives the same
-// ids, so a crash in between can't lose or duplicate one.
 async function recordStatusChanges(now: number): Promise<void> {
   const changed = await Invoice.find({
     $expr: {
@@ -280,8 +249,6 @@ async function recordStatusChanges(now: number): Promise<void> {
   }
 }
 
-// Outcomes that change with the status (expired, partially paid) ride on the
-// status event; the watcher bumps outcome_version only for the others.
 async function recordOutcomeChanges(now: number): Promise<void> {
   const changed = await Invoice.find({
     $expr: {
@@ -371,9 +338,6 @@ const swapChanged = (path: string) => ({
   $gt: [{ $ifNull: [`${path}.version`, 0] }, { $ifNull: [`${path}.notified_version`, 0] }],
 });
 
-// The watcher bumps swap.version on each provider status change it saves
-// (and once when the swap is quoted). Two changes between passes are
-// announced once, with the latest state, under the latest version.
 async function recordSwapChanges(now: number): Promise<void> {
   const changed = await Invoice.find({ $expr: swapChanged("$swap") }).select(INVOICE_FIELDS).lean().exec();
 
@@ -479,7 +443,6 @@ async function deliverDueEvents(ports: WebhookPorts): Promise<void> {
   }
 }
 
-/** undefined when the merchant's server took the event, otherwise why not. */
 async function deliver(
   event: { userId: string; payload: string },
   ports: WebhookPorts,

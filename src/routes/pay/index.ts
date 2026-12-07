@@ -15,8 +15,7 @@ import { lockedRateView, parsePriceUnit, priceView, type LockedRate } from "../.
 import { publicRateLimit } from "../../middleware/public-rate-limit.js";
 import { answerCancel } from "../cancel-response.js";
 
-// The payer's page. No login: the invoice id (a random UUID) is the key, so
-// nothing here may show the merchant's details or payout addresses.
+// WHY: public, keyed only by the invoice UUID: never return the merchant's details or payout addresses.
 
 const invoiceIdSchema = z.uuid();
 const chooseSchema = z.object({ crypto: z.string().max(20) });
@@ -162,14 +161,11 @@ export function createPayRouter(deps: AppDeps) {
     }
     const coin = chain.asset;
 
-    // The coin paid out: the chosen one, or in swap mode the receive coin
-    // (the chosen coin is swapped into it unless it is that coin).
     const payoutCoin = invoice.mode === "swap" ? invoice.to_crypto ?? "" : coin;
     if (!isAssetId(payoutCoin)) {
       return conflict(res, "COIN_NOT_OFFERED", "this coin is not offered for this invoice");
     }
 
-    // The merchant's payout address as it is now: they may have changed it.
     const merchant = await User.findOne({ user_id: invoice.user_id })
       .select("payout_addresses merchant_fee")
       .lean()
@@ -179,7 +175,6 @@ export function createPayRouter(deps: AppDeps) {
       return conflict(res, "COIN_NOT_OFFERED", "this coin is not offered for this invoice");
     }
 
-    // The rate is locked now, at the choice (spec story 47).
     const unit = parsePriceUnit(invoice.currency ?? undefined);
     if (unit === undefined) return refuseQuote(res, { kind: "no_price" });
     const quoted = await quoteInvoice({

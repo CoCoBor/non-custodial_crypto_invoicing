@@ -22,9 +22,6 @@ import {
   swapRefOf,
 } from "./swap-payout.js";
 
-// What every payout from a deposit needs, whoever receives it: the merchant
-// payout (invoice.watcher.ts) or a refund route (closed-watch.ts).
-
 export const STUCK_PAYOUT_MS = 24 * 60 * 60 * 1000;
 
 export const DESTINATION_KINDS = new Set<Transfer["kind"]>(["merchant_payout", "refund_route", "swap_deposit"]);
@@ -38,7 +35,6 @@ export type StoredTransfer = {
   payout?: number;
 };
 
-/** `payout`: the refund route that made them; omitted for the merchant payout. */
 export function storeTransfers(
   transfers: Transfer[],
   status: StoredTransfer["status"],
@@ -85,7 +81,6 @@ export function depositKeyOf(invoice: {
   };
 }
 
-/** The invoice's fee rate, or the merchant's current one for invoices made before rates were copied. */
 export async function feeRateOf(invoice: { fee_rate?: string | null; user_id: string }): Promise<bigint | string> {
   let text = invoice.fee_rate;
   if (!text) {
@@ -96,7 +91,6 @@ export async function feeRateOf(invoice: { fee_rate?: string | null; user_id: st
   return parseFeeRate(text) ?? `fee rate "${text}" is not a valid rate below 100%`;
 }
 
-/** A review note that keeps an earlier late-payment note (see LATE_PAYMENT_NOTE_PREFIX). */
 export function reviewNote(current: string | null | undefined, text: string): string {
   const now = current ?? "";
   const at = now.indexOf(LATE_PAYMENT_NOTE_PREFIX);

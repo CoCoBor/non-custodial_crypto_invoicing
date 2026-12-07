@@ -5,21 +5,12 @@ import cryptos from "../storage/cryptos.json" with { type: "json" };
 import type { QuoteAnswer, SwapPort, SwapRequest, SwapStatus } from "./swap-port.js";
 import { SWAP_STATUSES } from "./swap-port.js";
 
-// NEAR Intents through its 1Click API, behind the swap port (swap-port.ts).
-// Request and reply shapes: https://1click.chaindefuser.com/docs/v0/openapi.yaml.
-// Recorded replies are in tests/fixtures/near/.
-
 const API_URL = "https://1click.chaindefuser.com";
 
-// How long NEAR keeps the deposit address open. A deposit that lands after
-// the deadline is refunded to refundTo (the invoice's deposit address).
 const QUOTE_DEADLINE_MS = 24 * 60 * 60 * 1000;
 
-// A quote with less time left than this is refused: the deposit
-// transaction must still be mined and seen before the deadline.
 export const MIN_SWAP_TIME_LEFT_MS = 4 * 60 * 60 * 1000;
 
-/** NEAR's id for an asset (cryptos.json `near_asset_id`); undefined: NEAR does not list it. */
 export function nearAssetId(asset: AssetId): string | undefined {
   const coin = cryptos[asset];
   return "near_asset_id" in coin ? coin.near_asset_id : undefined;
@@ -58,7 +49,6 @@ const TOO_LOW = /amount is too low.*?try at least (\d+)/i;
 
 export function createNearIntentsSwap(deps: {
   fetch: typeof globalThis.fetch;
-  /** The 1Click JWT. Empty: requests go without one. */
   jwt: string;
   now: () => number;
 }): SwapPort {
@@ -136,13 +126,13 @@ export function createNearIntentsSwap(deps: {
       const { depositAddress, depositMemo, deadline, amountIn, amountOut, minAmountOut } = parsed.data.quote;
 
       if (depositAddress === undefined) return { kind: "unavailable", reason: "NEAR's quote has no deposit address" };
-      // Our payouts send to an address only; a deposit that needs a memo would be lost.
+      // WHY: our payouts send to an address only: a deposit that needs a memo would be lost.
       if (depositMemo) return { kind: "unavailable", reason: "NEAR's quote needs a deposit memo" };
       const deadlineAt = Date.parse(deadline ?? "");
       if (!Number.isFinite(deadlineAt) || deadlineAt - now < MIN_SWAP_TIME_LEFT_MS) {
         return { kind: "unavailable", reason: `NEAR's quote deadline (${deadline ?? "missing"}) is missing or too close` };
       }
-      // EXACT_INPUT: a smaller deposit is refunded whole, so the quote must be for exactly what we send.
+      // WHY: EXACT_INPUT refunds any other deposit whole: the quote must be for exactly what we send.
       if (BigInt(amountIn) !== request.amountIn) {
         return { kind: "unavailable", reason: `NEAR quoted amountIn ${amountIn}, not the ${request.amountIn} asked` };
       }
@@ -196,7 +186,4 @@ export function createNearIntentsSwap(deps: {
   };
 }
 
-// A note that must survive the swap's later status changes. TON writes it
-// when money arrived after the payout was signed and went to the platform
-// (see transactions/ton.ts). It always sits at the end of review_reason.
 export const LATE_PAYMENT_NOTE_PREFIX = "Late payment:";

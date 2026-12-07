@@ -53,11 +53,6 @@ export function unknownRefusal(refusal: never): never {
   throw new Error(`no answer for the quote refusal ${(refusal as QuoteRefusal).kind}`);
 }
 
-/**
- * The coins whose asked amount for this price is at least their minimum. A
- * coin with no price or fee estimate now stays: the payer's choice locks the
- * price and checks again.
- */
 export async function coinsAtLeastMinimum(input: PricingInput & { coins: AssetId[] }): Promise<AssetId[]> {
   const keep = await Promise.all(
     input.coins.map((coin) =>

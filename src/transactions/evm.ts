@@ -9,45 +9,26 @@ import { ceilDivide } from "../money/format.js";
 import { openSecret, type SealedSecret, type SecretPurpose } from "../security/secret-envelope.js";
 import { evmSavedTxFate, hexQuantity, quantity, type Receipt, txHash } from "./evm-saved-tx.js";
 
-// Payouts from an EVM deposit (Ethereum, BNB Smart Chain), in the native
-// coin or in an ERC-20/BEP-20 token. Legacy (type 0) transactions with an
-// EIP-155 chain id: the price per gas is fixed, so a payout's network cost
-// is known before it is sent.
-//
-// A token deposit holds no native coin. The chain's gas wallet first sends
-// it the gas the two token transfers may use (gas_top_up): the node's
-// estimate for each, plus a safety margin. The merchant is charged the
-// estimate only (fix ticket F, owner option A): converted to token units at
-// the current prices and taken from the merchant's share, it rides on the
-// platform's token transfer. The margin is the platform's: the deposit sends
-// it back to the gas wallet (gas_sweep) in a transaction signed and saved
-// with the transfers, at the next nonce, so it can only run after them.
+// WHY: legacy (type 0) transactions only: a fixed gas price makes the network cost known before
+// sending, which the fee split needs.
 
 export type EvmChain = {
-  /** Names the chain in messages, e.g. "ETH". */
   label: string;
   chainId: bigint;
   nativeAsset: AssetId;
-  /** A price per gas above this means the node is broken: wait instead of paying it. */
   maxGasPrice: bigint;
   gasWalletPurpose: SecretPurpose;
-  /**
-   * A saved transaction is called lost only once another transaction used its
-   * nonce at least this many blocks ago. Below 128, so a full node still holds
-   * the state at that block.
-   */
+  // WHY: keep below 128: a full (non-archive) node serves the nonce at an older block only within 128 blocks.
   lostAfterBlocks: bigint;
 };
 
 export type EvmToken = { asset: AssetId; contract: string; decimals: number };
 
-/** USD price of an asset as decimal text, or undefined when unavailable (src/invoice/price.function.ts). */
 export type PricePort = (asset: AssetId, currency: "usd") => Promise<string | undefined>;
 
 export type EvmPayoutDeps = {
   chain: EvmChain;
   rpc: EvmRpc;
-  /** Our own config: a missing one makes the payout wait with a review note. */
   platformAddress: string | undefined;
 };
 
@@ -58,24 +39,10 @@ export type EvmTokenPayoutDeps = EvmPayoutDeps & {
 };
 
 const TRANSFER_GAS = 21_000n;
-// Gas limit of each token transfer: the node's estimate plus this margin.
-// Ethereum USDT and USDC use about 41k to 65k (more when the receiver held
-// none before). On anvil a transfer to a receiver holding none cost 17,088
-// more than to a holder (a fresh storage slot): the margin covers a receiver
-// that empties its balance between the estimate and the transfer.
 export const TOKEN_GAS_MARGIN = 25_000n;
-// Each transfer is estimated with the whole balance as its amount. A smaller
-// amount can have more non-zero calldata bytes: 12 gas more each, 32 bytes.
 export const TOKEN_AMOUNT_CALLDATA_SLACK = 12n * 32n;
-// The payer-pays estimate is made before any deposit exists to ask the node
-// about: the upper end of USDT and USDC above, per transfer.
 export const PAYER_PAYS_TOKEN_TRANSFER_GAS = 65_000n;
-// Over the node's suggested price. It raises the fee; it does not guarantee inclusion.
-// Only for a chain whose blocks carry no base fee (before EIP-1559).
 const GAS_PRICE_HEADROOM_PERCENT = 125n;
-// Over the latest base fee: it rises by at most 1/8 per block, so this still
-// pays it two full blocks later. The tip (the suggestion above the base fee)
-// is not raised, and a legacy transaction pays exactly this price.
 const BASE_FEE_HEADROOM = { numerator: 81n, denominator: 64n };
 const NATIVE_DECIMALS = 18;
 const PRICE_DECIMALS = 10;
@@ -84,9 +51,6 @@ const TRANSFER_TOPIC = id("Transfer(address,address,uint256)");
 const TRANSFER_SELECTOR = id("transfer(address,uint256)").slice(0, 10);
 const BALANCE_OF_SELECTOR = id("balanceOf(address)").slice(0, 10);
 
-// ---------- JSON-RPC reads ----------
-
-/** The latest block's base fee; `baseFee` undefined: the chain has none. undefined: the lookup failed. */
 async function latestBaseFee(rpc: EvmRpc): Promise<{ baseFee: bigint | undefined } | undefined> {
   const parsed = z.object({ baseFeePerGas: hexQuantity.optional() }).safeParse(await rpc.call("eth_getBlockByNumber", ["latest", false]));
   if (!parsed.success) return undefined;
@@ -134,11 +98,8 @@ async function broadcast(rpc: EvmRpc, chain: EvmChain, signed: SignedTx): Promis
   if (parsed.success && parsed.data.toLowerCase() === signed.txid) {
     console.log(`${chain.label} payout transaction broadcast:`, signed.txid);
   }
-  // A failed broadcast is already logged by the RPC client ("already known",
-  // "nonce too low" after it landed, ...). The receipt decides, next round.
+  // WHY: never fail on a broadcast error: "already known" or "nonce too low" come after it landed; the receipt decides.
 }
-
-// ---------- Signing ----------
 
 const signedTxSchema = z.object({
   kind: z.enum(["gas_top_up", "gas_sweep", "merchant_payout", "platform_fee", "refund_route", "swap_deposit"]),
@@ -184,20 +145,16 @@ const transferCalldata = (recipient: string, amount: bigint) =>
 
 const asTransfer = (t: SignedTx): Transfer => ({ kind: t.kind, to: t.to, amount: BigInt(t.amount), txid: t.txid });
 
-// ---------- Checkpoint state ----------
-
 const stateSchema = z.discriminatedUnion("mode", [
   z.object({ v: z.literal(1), mode: z.literal("native"), txs: z.array(signedTxSchema).min(1) }),
   z.object({
     v: z.literal(1),
     mode: z.literal("token"),
-    // "top_up": waiting for the gas top-up; "transfers": the deposit's token transfers may be sent.
     phase: z.enum(["top_up", "transfers"]),
     gasPrice: z.string().regex(/^[0-9]+$/),
     gasWallet: z.string(),
     topUp: signedTxSchema.optional(),
     txs: z.array(signedTxSchema).min(1),
-    // The deposit's native coin left after the transfers, back to the gas wallet.
     sweep: signedTxSchema.optional(),
   }),
 ]);
@@ -213,18 +170,12 @@ function readState(text: string): PayoutState | undefined {
   }
 }
 
-// ---------- Shared checks ----------
-
 function isValidEvmAddress(address: string): boolean {
   return isAddress(address) && BigInt(address) !== 0n;
 }
 
 type Prepared = { wallet: Wallet; gasPrice: bigint; nonce: bigint };
 
-/**
- * Everything both payouts check before planning. A PayoutResult answer
- * ends the payout there.
- */
 async function prepare(
   request: PayoutRequest,
   deps: EvmPayoutDeps,
@@ -286,10 +237,6 @@ async function prepare(
   return { wallet, gasPrice, nonce: latest };
 }
 
-/**
- * Follows the deposit's saved transfers: re-sends the same signed bytes while
- * they can still land, and proves them by their receipts.
- */
 async function followDepositTransfers(
   request: PayoutRequest,
   deps: EvmPayoutDeps,
@@ -365,12 +312,6 @@ async function followDepositTransfers(
   return { status: "paid", transfers: moved, ...(notes.length > 0 && { note: notes.join(" ") }) };
 }
 
-/**
- * The sweep, once the merchant's transfers are proven. It never fails or
- * stops the payout: a sweep that can no longer be paid for (the transfers
- * used more gas than estimated) or can never land is left out, and the coin
- * stays at the deposit.
- */
 async function sweepOutcome(
   deps: EvmPayoutDeps,
   depositAddress: string,
@@ -392,16 +333,8 @@ async function sweepOutcome(
   return { pending: "gas sweep broadcast; waiting for its receipt" };
 }
 
-// ---------- Native coin ----------
-
-/**
- * The F1 split of a native deposit. No platform transfer when the fee is 0
- * (a 0% rate, or money that already paid it), so only one transfer's gas.
- * undefined: too small to forward.
- */
 export function decideTransferCount(input: { balance: bigint; gasPrice: bigint; split: PayoutSplit }) {
   const { balance, gasPrice, split } = input;
-  // The fee does not depend on the network cost, so a zero-cost split shows it.
   const fee = split(balance, 0n)?.platformFee ?? 0n;
   const transfers = fee === 0n ? 1n : 2n;
   const networkCost = gasPrice * TRANSFER_GAS * transfers;
@@ -414,7 +347,6 @@ export async function estimateEvmNativeNetworkCost(deps: { chain: EvmChain; rpc:
   return gasPrice === undefined ? undefined : gasPrice * TRANSFER_GAS * 2n;
 }
 
-/** The native side of ChainAdapter.payout (src/chains/adapter.ts). Never touches the database. */
 export async function payOutEvmNative(
   request: PayoutRequest,
   deps: EvmPayoutDeps,
@@ -437,7 +369,6 @@ export async function payOutEvmNative(
   if (balance === undefined) return { status: "pending", reason: `${chain.label} balance unavailable` };
   if (balance < request.minimumAmount || balance === 0n) return { status: "pending", reason: "the deposit holds less than the payout minimum" };
 
-  // A plain 21,000-gas transfer can't pay a contract or a delegated wallet.
   const code = await codeAt(rpc, destination);
   if (code === undefined) return { status: "pending", reason: `${chain.label} code lookup unavailable` };
   if (code !== "0x") {
@@ -478,12 +409,7 @@ function unreadable(chain: EvmChain, depositAddress: string): PayoutResult {
   };
 }
 
-// ---------- Tokens ----------
-
-/**
- * `wei` of native coin in token units at the current USD prices, rounded up
- * (in the platform's favour). undefined when a price is unavailable.
- */
+// WHY: round up, in the platform's favour: the gas wallet's spend must be fully reimbursed.
 async function nativeInTokenUnits(wei: bigint, deps: EvmTokenPayoutDeps): Promise<bigint | undefined> {
   if (wei === 0n) return 0n;
   const [nativeText, tokenText] = await Promise.all([
@@ -499,15 +425,8 @@ async function nativeInTokenUnits(wei: bigint, deps: EvmTokenPayoutDeps): Promis
   );
 }
 
-/** What the gas wallet spends on a top-up of `value`: the value plus its own transfer's gas. */
 const gasWalletSpend = (value: bigint, gasPrice: bigint) => (value === 0n ? 0n : value + gasPrice * TRANSFER_GAS);
 
-/**
- * Payer-pays estimate for a token deposit, in token units: a top-up into an
- * empty deposit, two token transfers' gas, at today's gas price and prices.
- * What a payout is charged comes from the node's estimates then; the gap is
- * the merchant's (spec story 63).
- */
 export async function estimateEvmTokenNetworkCost(deps: Omit<EvmTokenPayoutDeps, "platformAddress" | "gasWalletKey">): Promise<bigint | undefined> {
   const gasPrice = await gasPriceToPay(deps.rpc, deps.chain);
   if (gasPrice === undefined) return undefined;
@@ -531,7 +450,6 @@ function tokenProof(token: EvmToken, depositAddress: string) {
 
 const addressFromTopic = (topic: string) => "0x" + topic.slice(-40);
 
-/** The token side of ChainAdapter.payout (src/chains/adapter.ts). Never touches the database. */
 export async function payOutEvmToken(request: PayoutRequest, deps: EvmTokenPayoutDeps): Promise<PayoutResult> {
   const { chain, rpc, token } = deps;
   const { depositAddress, destination, destinationKind } = request;
@@ -572,8 +490,6 @@ export async function payOutEvmToken(request: PayoutRequest, deps: EvmTokenPayou
   if (received === undefined || depositGas === undefined) return { status: "pending", reason: `${chain.label} balances unavailable` };
   if (received < request.minimumAmount || received === 0n) return { status: "pending", reason: "the deposit holds less than the payout minimum" };
 
-  // The node's estimate for each transfer (merchant, platform), made from the
-  // deposit with the whole balance as the amount.
   const estimates: bigint[] = [];
   for (const to of [destination, deps.platformAddress!]) {
     const estimate = await quantity(rpc, "eth_estimateGas", [{ from: depositAddress, to: token.contract, data: transferCalldata(to, received) }]);
@@ -583,8 +499,6 @@ export async function payOutEvmToken(request: PayoutRequest, deps: EvmTokenPayou
     estimates.push(estimate);
   }
 
-  // Coin already at the deposit (a payer's, or dust an earlier payout could
-  // not sweep) counts towards the gas and lowers the charge.
   const plan = async (transferCount: number) => {
     const used = estimates.slice(0, transferCount);
     const gasLimits = used.map((estimate) => estimate + TOKEN_GAS_MARGIN);
@@ -596,9 +510,6 @@ export async function payOutEvmToken(request: PayoutRequest, deps: EvmTokenPayou
     const reimbursement = await nativeInTokenUnits(charged, deps);
     if (reimbursement === undefined) return undefined;
     const split = request.split(received, reimbursement);
-    // What is left of the top-up once the transfers used no more than their
-    // estimates: the margin, less the sweep's own gas. Worth sending only if
-    // it brings back more than it costs.
     const sweepValue = needed - gasPrice * (estimatedGas + TOKEN_AMOUNT_CALLDATA_SLACK * BigInt(transferCount) + TRANSFER_GAS);
     const sweep = topUp > 0n && sweepValue > gasPrice * TRANSFER_GAS ? sweepValue : 0n;
     return { topUp, reimbursement, split, gasLimits, sweep };
@@ -610,7 +521,6 @@ export async function payOutEvmToken(request: PayoutRequest, deps: EvmTokenPayou
   }
   if (planned.split === undefined) return { status: "too_small", reason: `${token.asset} payout is too small after the fee and gas` };
   if (planned.split.platformFee + planned.reimbursement === 0n) {
-    // Nothing for the platform: one transfer, so less gas is needed.
     planned = (await plan(1))!;
     if (planned.split === undefined) return { status: "too_small", reason: `${token.asset} payout is too small after the fee and gas` };
   }
@@ -659,14 +569,11 @@ function tokenCheckpoint(state: TokenState, platformFee: bigint, reimbursement: 
     plan: {
       transfers: [...(state.topUp ? [state.topUp] : []), ...state.txs, ...(state.sweep ? [state.sweep] : [])].map(asTransfer),
       platformFee,
-      // In token units: what the gas wallet spent, converted. The gas_top_up
-      // transfer itself is in native units.
       networkCost: reimbursement,
     },
   };
 }
 
-/** Signs the gas wallet's top-up, after checking the gas wallet can pay it. */
 async function signTopUp(
   deps: EvmTokenPayoutDeps,
   gasWallet: Wallet,
@@ -677,7 +584,6 @@ async function signTopUp(
   const { chain, rpc } = deps;
   const [balance, nonce] = await Promise.all([
     nativeBalance(rpc, gasWallet.address),
-    // Counts the gas wallet's top-ups for other payouts still in flight.
     nonceOf(rpc, gasWallet.address, "pending"),
   ]);
   if (balance === undefined || nonce === undefined) return { status: "pending", reason: `${chain.label} gas wallet lookup failed` };
@@ -703,7 +609,6 @@ async function followTokenPayout(
   const { depositAddress } = request;
   let current = state;
 
-  // A false save means another run owns the payout: send nothing.
   const advance = async (next: TokenState): Promise<boolean> => {
     const ok = await request.saveCheckpoint(tokenCheckpoint(next, platformFee, reimbursement));
     if (ok) current = next;
@@ -721,8 +626,6 @@ async function followTokenPayout(
     }
 
     if (found.fate === "lost") {
-      // Its nonce went to another gas wallet transaction: this top-up can
-      // never land. Same value and gas price, next free nonce, saved first.
       if (deps.gasWalletKey === undefined) {
         return {
           status: "pending",
@@ -746,7 +649,6 @@ async function followTokenPayout(
     }
 
     if (found.seen.status === "0x0") {
-      // A value transfer to an address with no code can't revert.
       return {
         status: "failed",
         message: `${chain.label} payout stopped: gas top-up ${topUp.txid} reverted. No tokens moved: they are still at deposit address ${depositAddress}. Check the deposit address for code, then pay out by hand.`,

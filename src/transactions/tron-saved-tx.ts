@@ -28,7 +28,6 @@ export const infoSchema = z.object({
 });
 export type TxInfo = z.infer<typeof infoSchema>;
 
-/** null: the node does not know it (yet). undefined: the lookup failed. */
 async function solidTxInfo(api: TronApi, txid: string): Promise<TxInfo | null | undefined> {
   const reply = await api.post("/walletsolidity/gettransactioninfobyid", { value: txid });
   if (reply !== null && typeof reply === "object" && Object.keys(reply).length === 0) return null;
@@ -37,13 +36,6 @@ async function solidTxInfo(api: TronApi, txid: string): Promise<TxInfo | null | 
   return parsed.data;
 }
 
-/**
- * What became of a saved transaction. "lost" needs proof: the solidified
- * head, read first, is `lostMarginMs` past its expiration, and a lookup made
- * after that still finds it in no solidified block. A lookup made before the
- * head is no proof: the block holding it may be solidified in between, or
- * come from a provider's node behind the one that answered the head.
- */
 export async function tronSavedTxFate(api: TronApi, signed: { txid: string; expiration: number }, lostMarginMs: number): Promise<SavedTxFate<TxInfo>> {
   return await savedTxFate({
     lookup: () => solidTxInfo(api, signed.txid),

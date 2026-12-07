@@ -2,23 +2,13 @@ import { z } from "zod";
 
 import { env } from "../config/env.js";
 
-/**
- * A Tron full node's HTTP API (`/wallet/*`, `/walletsolidity/*`): NOWNodes
- * in production, a local tronbox/tre node in tests. `post` answers the
- * parsed JSON reply, or undefined when the call failed (already logged). A
- * reply the node sends for "not found" (`{}`) is returned as is; java-tron
- * reports most errors as HTTP 200 with an `Error` field, which is returned
- * as undefined too.
- */
 export type TronApi = {
   post: (path: string, body: unknown) => Promise<unknown>;
 };
 
 type ClientOptions = {
   baseUrl: string;
-  /** Sends the NOWNodes api-key header. Off for a local node. */
   sendApiKey?: boolean;
-  /** Defaults to the global fetch, looked up at call time. */
   fetcher?: typeof fetch;
 };
 
@@ -33,7 +23,6 @@ async function fetchJson(options: ClientOptions, label: string, path: string, in
         ...(init.body !== undefined && { "Content-Type": "application/json" }),
       },
       signal: AbortSignal.timeout(10_000),
-      // A redirect would carry the api-key header to another host.
       redirect: "error",
     });
     if (!res.ok) {
@@ -50,7 +39,6 @@ async function fetchJson(options: ClientOptions, label: string, path: string, in
 export function createTronApi(options: ClientOptions): TronApi {
   return {
     async post(path, body) {
-      // Signed transactions travel in the body: never logged.
       const reply = await fetchJson(options, "TRX node", path, { method: "POST", body: JSON.stringify(body) });
       const error = z.object({ Error: z.string() }).safeParse(reply);
       if (error.success) {
@@ -62,15 +50,8 @@ export function createTronApi(options: ClientOptions): TronApi {
   };
 }
 
-// 📄 https://docs.nownodes.io/trx/ (full node and solidity node on one host).
 export const nowNodesTronApi = createTronApi({ baseUrl: "https://trx.nownodes.io" });
 
-/**
- * Lists the transactions that may have moved a TRC-20 token into or out of
- * an address. Only a hint: amounts are read from the full node's own
- * transaction info, never from the index. undefined: the lookup failed or
- * the list may be incomplete.
- */
 export type TronTokenIndex = {
   transferTxids: (address: string, contract: string) => Promise<string[] | undefined>;
 };
@@ -80,10 +61,8 @@ const txidSchema = z
   .regex(/^(?:0x)?[0-9a-fA-F]{64}$/)
   .transform((txid) => txid.replace(/^0x/, "").toLowerCase());
 
-// More pages than this is treated as a listing that may be incomplete.
 const MAX_INDEX_PAGES = 10;
 
-/** A Blockbook (/api/v2) index, `details=txids`: every transaction touching the address. */
 export function createTronBlockbookIndex(options: ClientOptions): TronTokenIndex {
   const pageSchema = z.object({
     page: z.number().int().positive(),
@@ -110,7 +89,6 @@ export function createTronBlockbookIndex(options: ClientOptions): TronTokenIndex
   };
 }
 
-/** A TronGrid-style index: `/v1/accounts/{address}/transactions/trc20`, incoming only. */
 export function createTronGridIndex(options: ClientOptions): TronTokenIndex {
   const pageSchema = z.object({
     success: z.literal(true),
@@ -141,7 +119,4 @@ export function createTronGridIndex(options: ClientOptions): TronTokenIndex {
   };
 }
 
-// 📄 https://docs.nownodes.io/trx/ lists a TRX Blockbook at this host. ⚠️ That
-// it lists TRC-20 transfers of an address is not confirmed (docs/domain.md,
-// "Tron adapter"); the payment check refuses an incomplete list.
 export const nowNodesTronIndex = createTronBlockbookIndex({ baseUrl: "https://trx-blockbook.nownodes.io/api/v2" });

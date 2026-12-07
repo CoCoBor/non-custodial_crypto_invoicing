@@ -20,13 +20,10 @@ function isValidBtcAddress(address: string): boolean {
   return bitcore.Address.isValid(address, bitcore.Networks.livenet);
 }
 
-// The zero address passes the format check, but nobody can spend from it.
 function isValidEvmAddress(address: string): boolean {
   return isAddress(address) && BigInt(address) !== 0n;
 }
 
-// Keyed by chain: a token is paid out to an address of its chain's format.
-// A chain missing here has no payout code yet.
 const addressRuleByChain: Partial<Record<string, (address: string) => boolean>> = {
   btc: isValidBtcAddress,
   ltc: isValidLtcAddress,

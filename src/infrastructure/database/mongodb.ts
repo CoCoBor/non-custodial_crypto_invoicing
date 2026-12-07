@@ -9,7 +9,7 @@ export async function connectToMongoDb(): Promise<Db> {
     return database;
   }
 
-  // Tests delete data in the database they use: never let one reach a real one.
+  // WHY: tests delete data in the database they use: never let one reach a real database.
   if (
     env.nodeEnvironment === "test" &&
     !env.mongodbDatabase.endsWith("_test")

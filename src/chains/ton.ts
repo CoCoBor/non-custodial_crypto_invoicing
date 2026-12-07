@@ -18,7 +18,6 @@ const newDeposit: ChainAdapter["newDeposit"] = async () => {
   return { address, key: { kind: "sealed_key", sealed: encryptedPrivateKey } };
 };
 
-/** GRAM (native TON). Every payout message is non-bounceable (ADR 0001). */
 export function createTonAdapter(deps: { platformAddress: string; api?: TonApi }): ChainAdapter {
   const api = deps.api ?? nowNodesTonApi;
   return {
@@ -28,17 +27,11 @@ export function createTonAdapter(deps: { platformAddress: string; api?: TonApi }
     canPayOutAs: (receiveAsset) => receiveAsset === "ton",
     newDeposit,
     getPayments: (address) => getTonPayments(api, address),
-    // Every TON payout charges exactly this budget as its network cost.
     estimateNetworkCost: async () => TON_PAYOUT_FEE,
     payout: (request) => payOutTon(request, { api, platformAddress: deps.platformAddress }),
   };
 }
 
-/**
- * One jetton (USDT on TON), from its `jetton_master` and decimals in
- * cryptos.json. The deposit is a fresh TON wallet, as for GRAM; the TON gas
- * wallet pays its payouts' TON, reimbursed in the jetton.
- */
 export function createTonJettonAdapter(deps: {
   asset: AssetId;
   platformAddress: string;

@@ -19,74 +19,33 @@ import { ceilDivide } from "../money/format.js";
 import { openSecret, type SealedSecret } from "../security/secret-envelope.js";
 import { infoSchema, nowBlock, tronSavedTxFate, type TxInfo } from "./tron-saved-tx.js";
 
-// USDT (TRC-20) on Tron. A deposit is a fresh secp256k1 key per invoice.
-//
-// A TRC-20 transfer costs energy and bandwidth. We neither stake nor rent
-// them: the sender burns TRX for both (owner rule). A deposit holds no TRX,
-// and receiving TRC-20 tokens does not even create its account. So a payout
-// has two phases, each saved before it is sent:
-// 1. top_up: the platform's TRX gas wallet sends the deposit the TRX its two
-//    transfers will burn. That transfer also creates (activates) the
-//    deposit's account; the gas wallet pays the activation fee.
-// 2. transfers: the deposit sends USDT to the destination, then to the
-//    platform (fee + reimbursement).
-// What the gas wallet spends is converted to USDT at the current TRX price,
-// rounded up, and rides on the platform's transfer, as on EVM.
-// Since fix ticket F (owner option A) the merchant is charged the estimated
-// burn only: the simulated energy at its price and the bandwidth the
-// deposit's free allowance does not cover. The top-up still carries the
-// energy headroom and every byte; once the transfers are solidified, what is
-// left at the deposit goes back to the gas wallet (gas_sweep), saved first.
-// Since fix ticket K (owner decision 2026-11-20) that sweep is the adapter's
-// afterPayout: the payout is paid without waiting for it.
-//
-// Tron has no nonce. A signed transaction can land until its expiration;
-// after that, once the solidified chain's head is past it, it never can.
-// Only then is it rebuilt (saved before it is sent), so two versions can
-// never both land.
-
 export type TronToken = { asset: AssetId; contract: string; decimals: number };
 
 export type TronPayoutDeps = {
   api: TronApi;
   token: TronToken;
-  /** Our own config: a missing one makes the payout wait with a review note. */
   platformAddress: string | undefined;
   gasWalletKey: SealedSecret | undefined;
-  /** TRX priced in the token (USDT), as decimal text; undefined when unavailable. */
   trxPrice: () => Promise<string | undefined>;
-  /** How long a signed transaction stays valid. */
   txLifetimeMs?: number;
-  /** How long past its expiration the solidified head must be before a saved transaction is called lost. */
   lostMarginMs?: number;
 };
 
 const TRX_DECIMALS = 6;
 const PRICE_DECIMALS = 10;
-// Over the simulated energy, for the fee limit and the TRX sent. Unused TRX
-// stays at the deposit; the next payout from it tops up less.
 const ENERGY_HEADROOM_PERCENT = 110n;
 const DEFAULT_TX_LIFETIME_MS = 10 * 60_000;
-// 20 blocks of 3 s: room for a provider's nodes at different heights.
 const DEFAULT_LOST_MARGIN_MS = 60_000;
-// A full list is treated as one that may be missing payments.
 const MAX_LISTED_PAYMENTS = 100;
-// A key nobody holds: signs throwaway copies to measure a transaction's size.
 const SIZE_PROBE_KEY = "0x" + "11".repeat(32);
 
 const TRANSFER_TOPIC = "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const abi = AbiCoder.defaultAbiCoder();
 
-// ---------- Node reads ----------
-
 type ChainFees = {
-  /** Sun burned per energy unit. */
   energyFee: bigint;
-  /** Sun burned per bandwidth byte. */
   bytesFee: bigint;
-  /** Sun a TRX transfer to a new account costs its sender. */
   activationFee: bigint;
-  /** Bandwidth bytes each account may use free per day. */
   freeNetLimit: bigint;
 };
 
@@ -102,14 +61,10 @@ async function chainFees(api: TronApi): Promise<ChainFees | undefined> {
   const bytesFee = params.get("getTransactionFee");
   const createAccountFee = params.get("getCreateAccountFee");
   if (energyFee === undefined || energyFee === 0n || bytesFee === undefined || createAccountFee === undefined) return undefined;
-  // Creating an account by a transfer burns getCreateAccountFee instead of
-  // bandwidth, plus getCreateNewAccountFeeInSystemContract (1 TRX on mainnet;
-  // the local node has none).
   const activationFee = createAccountFee + (params.get("getCreateNewAccountFeeInSystemContract") ?? 0n);
   return { energyFee, bytesFee, activationFee, freeNetLimit: params.get("getFreeNetLimit") ?? 0n };
 }
 
-/** Free bandwidth bytes `address` has left today; a new account gets the whole allowance. undefined: the lookup failed. */
 async function freeBandwidth(api: TronApi, address: string, active: boolean, fees: ChainFees): Promise<bigint | undefined> {
   if (!active) return fees.freeNetLimit;
   const parsed = z
@@ -120,10 +75,6 @@ async function freeBandwidth(api: TronApi, address: string, active: boolean, fee
   return left > 0n ? left : 0n;
 }
 
-/**
- * Sun the bandwidth of transactions sent in this order burns. A transaction
- * uses the free allowance only if all its bytes fit, else it burns them all.
- */
 function bandwidthBurn(sizes: bigint[], free: bigint, fees: ChainFees): bigint {
   let left = free;
   let burn = 0n;
@@ -140,7 +91,6 @@ async function accountOf(api: TronApi, address: string): Promise<Account | undef
   const reply = await api.post("/wallet/getaccount", { address, visible: true });
   const parsed = z.object({ address: z.string().optional(), balance: z.number().int().nonnegative().optional() }).safeParse(reply);
   if (!parsed.success) return undefined;
-  // An address with no account (never received TRX) answers {}.
   return { active: parsed.data.address !== undefined, balance: BigInt(parsed.data.balance ?? 0) };
 }
 
@@ -164,7 +114,6 @@ async function constantCall(api: TronApi, owner: string, contract: string, selec
     }),
   );
   if (!parsed.success) return undefined;
-  // A revert still answers result: true, with a message and ret FAILED.
   if (parsed.data.result.message !== undefined || parsed.data.transaction?.ret?.some((r) => r.ret === "FAILED")) {
     return { reverted: true };
   }
@@ -179,7 +128,6 @@ async function tokenBalance(api: TronApi, contract: string, owner: string): Prom
   return BigInt("0x" + call.output);
 }
 
-/** Energy a transfer of `amount` from `from` to `to` would use now (dynamic-energy penalty included). */
 async function transferEnergy(api: TronApi, contract: string, from: string, to: string, amount: bigint): Promise<bigint | "reverted" | undefined> {
   const evmTo = evmFormOfTronAddress(to);
   if (evmTo === undefined) return undefined;
@@ -189,7 +137,6 @@ async function transferEnergy(api: TronApi, contract: string, from: string, to: 
   return call.energy > 0n ? call.energy : undefined;
 }
 
-/** null: the node does not know it (yet). undefined: the lookup failed. */
 async function txInfo(api: TronApi, txid: string): Promise<TxInfo | null | undefined> {
   const reply = await api.post("/wallet/gettransactioninfobyid", { value: txid });
   if (reply !== null && typeof reply === "object" && Object.keys(reply).length === 0) return null;
@@ -198,7 +145,6 @@ async function txInfo(api: TronApi, txid: string): Promise<TxInfo | null | undef
   return parsed.data;
 }
 
-/** Token units `to` received from the token's own Transfer logs in one transaction (optionally only from `from`). */
 function deliveredByLogs(info: TxInfo, contract: string, to: string, from?: string): bigint {
   const hex20 = (address: string) => evmFormOfTronAddress(address)!.slice(2).toLowerCase();
   const contractHex = hex20(contract);
@@ -223,16 +169,9 @@ async function broadcast(api: TronApi, signed: SignedTronTx): Promise<void> {
   );
   if (reply.success && reply.data.result === true) console.log("TRX transaction broadcast:", signed.txid);
   else if (reply.success) console.warn("TRX broadcast refused:", signed.txid, reply.data.code ?? "");
-  // A refusal (DUP_TRANSACTION_ERROR after it landed, ...) is decided by the next look at the chain.
+  // WHY: never fail on a refused broadcast (DUP_TRANSACTION_ERROR after it landed): the next look at the chain decides.
 }
 
-// ---------- Payments ----------
-
-/**
- * Each transaction that moved the token into `address`: the amount from the
- * token contract's own Transfer logs, read from the full node. The index
- * only names the transactions to look at.
- */
 export async function getTronTokenPayments(
   deps: { api: TronApi; index: TronTokenIndex; token: TronToken },
   address: string,
@@ -248,7 +187,6 @@ export async function getTronTokenPayments(
   const payments: ChainPayment[] = [];
   for (const txid of txids) {
     const info = await txInfo(api, txid);
-    // Listed by the index but unknown to the node: the node lags, so the list may be incomplete.
     if (info === undefined || info === null) return undefined;
     if (info.receipt?.result !== "SUCCESS") continue;
     const amount = deliveredByLogs(info, token.contract, address);
@@ -261,15 +199,12 @@ export async function getTronTokenPayments(
     });
   }
 
-  // Outgoing transfers only lower the balance: a balance above everything
-  // listed as received means a payment is missing from the list.
+  // WHY: the index can miss transfers: a balance above the listed sum means the list is incomplete.
   const balance = await tokenBalance(api, token.contract, address);
   if (balance === undefined) return undefined;
   if (balance > payments.reduce((sum, p) => sum + p.amount, 0n)) return undefined;
   return payments;
 }
-
-// ---------- Planning ----------
 
 async function trxInTokenUnits(sun: bigint, deps: Pick<TronPayoutDeps, "trxPrice" | "token">): Promise<bigint | undefined> {
   if (sun === 0n) return 0n;
@@ -281,37 +216,26 @@ async function trxInTokenUnits(sun: bigint, deps: Pick<TronPayoutDeps, "trxPrice
 
 const feeLimitFor = (energy: bigint, fees: ChainFees) => ceilDivide(energy * fees.energyFee * ENERGY_HEADROOM_PERCENT, 100n);
 
-/** Sun one deposit transfer may burn: its energy (with headroom) and all its bandwidth. */
 function transferBurn(call: Extract<TronCall, { kind: "trc20_transfer" }>, fees: ChainFees, ref: RefBlock, lifetime: number): bigint {
   return call.feeLimit + transferSize(call, ref, lifetime) * fees.bytesFee;
 }
 
-/** Bandwidth bytes of a transaction, measured on a throwaway signed copy. */
 function transferSize(call: TronCall, ref: RefBlock, lifetime: number): bigint {
   return bandwidthBytes(signTronTx(call, SIZE_PROBE_KEY, { ref, expiration: ref.timestamp + lifetime, now: ref.timestamp }));
 }
 
-/** Sun the gas wallet's own top-up transaction may burn. */
 function topUpFee(depositActive: boolean, fees: ChainFees, transfer: { from: string; to: string; amount: bigint }, ref: RefBlock, lifetime: number): bigint {
   if (!depositActive) return fees.activationFee;
-  // The amount's varint length changes the size.
   const probe = signTronTx({ kind: "trx", ...transfer }, SIZE_PROBE_KEY, { ref, expiration: ref.timestamp + lifetime, now: ref.timestamp });
   return bandwidthBytes(probe) * fees.bytesFee;
 }
 
-/**
- * Payer-pays estimate, in token units: the gas wallet's spend for a new
- * deposit (activation and two transfers), both receivers already holding
- * the token, at today's chain fees and TRX price.
- */
 export async function estimateTronTokenNetworkCost(deps: Omit<TronPayoutDeps, "gasWalletKey">): Promise<bigint | undefined> {
   const { api, token, platformAddress } = deps;
   if (platformAddress === undefined || !isValidTronAddress(platformAddress)) return undefined;
   const lifetime = deps.txLifetimeMs ?? DEFAULT_TX_LIFETIME_MS;
   const [fees, head] = await Promise.all([chainFees(api), nowBlock(api)]);
   if (fees === undefined || head === undefined) return undefined;
-  // A zero transfer needs no balance and writes the same storage as a
-  // transfer to a receiver who already holds the token.
   const energy = await transferEnergy(api, token.contract, platformAddress, platformAddress, 0n);
   if (energy === undefined || energy === "reverted") return undefined;
   const call = { kind: "trc20_transfer", from: platformAddress, contract: token.contract, to: platformAddress, amount: 1n, feeLimit: feeLimitFor(energy, fees) } as const;
@@ -319,8 +243,6 @@ export async function estimateTronTokenNetworkCost(deps: Omit<TronPayoutDeps, "g
   const charged = 2n * energy * fees.energyFee + bandwidthBurn([size, size], fees.freeNetLimit, fees) + fees.activationFee;
   return await trxInTokenUnits(charged, deps);
 }
-
-// ---------- Saved state ----------
 
 const u64 = z.string().regex(/^(?:0|[1-9][0-9]*)$/);
 const signedSchema = z.object({
@@ -332,20 +254,16 @@ const stateSchema = z.object({
   v: z.literal(1),
   mode: z.literal("trc20"),
   phase: z.enum(["top_up", "transfers"]),
-  /** Sun the gas wallet plans to spend: the top-up plus its own fee. */
   plannedGasSpend: u64,
-  /** Sun the merchant is charged for (fix ticket F); absent in payouts saved before it. */
   charged: u64.optional(),
   topUp: z
     .object({
       gasWallet: z.string(),
       amount: u64,
       signed: signedSchema,
-      /** Once it landed: what it really took from the gas wallet (amount + fee). */
       spent: u64.optional(),
     })
     .optional(),
-  /** Destination first, then the platform (if it gets anything). */
   transfers: z
     .array(
       z.object({
@@ -357,7 +275,6 @@ const stateSchema = z.object({
       }),
     )
     .min(1),
-  /** The deposit's TRX left after the transfers, back to the gas wallet; "none": decided not to. */
   sweep: z
     .union([z.literal("none"), z.object({ to: z.string(), amount: u64, signed: signedSchema })])
     .optional(),
@@ -380,7 +297,6 @@ function checkpointOf(state: TronState, depositAddress: string, platformFee: big
     transfers.push({
       kind: "gas_top_up",
       to: depositAddress,
-      // In sun. The others are in token units.
       amount: BigInt(state.topUp.spent ?? state.plannedGasSpend),
       txid: state.topUp.signed.txid,
     });
@@ -388,11 +304,8 @@ function checkpointOf(state: TronState, depositAddress: string, platformFee: big
   for (const t of state.transfers) {
     transfers.push({ kind: t.kind, to: t.to, amount: BigInt(t.amount), txid: t.signed?.txid ?? "" });
   }
-  // networkCost in token units: the gas wallet's planned spend, converted.
   return { state: JSON.stringify(state), plan: { transfers, platformFee, networkCost: reimbursement } };
 }
-
-// ---------- Payout ----------
 
 type Context = {
   request: PayoutRequest;
@@ -449,7 +362,6 @@ function gasWalletOf(deps: TronPayoutDeps, request: PayoutRequest): { key: strin
   return opened;
 }
 
-/** The token side of ChainAdapter.payout (src/chains/adapter.ts). Never touches the database. */
 export async function payOutTronToken(request: PayoutRequest, deps: TronPayoutDeps): Promise<PayoutResult> {
   const lifetime = deps.txLifetimeMs ?? DEFAULT_TX_LIFETIME_MS;
   if (request.checkpoint !== undefined) {
@@ -514,8 +426,6 @@ async function planPayout(request: PayoutRequest, deps: TronPayoutDeps, lifetime
     ({ kind: "trc20_transfer", from: depositAddress, contract: token.contract, to, amount: received, feeLimit: feeLimitFor(energy, fees) }) as const;
   const calls = [callTo(destination, energies[0]!), callTo(platform, energies[1]!)];
 
-  // TRX already at the deposit (a payer's, or what an earlier payout could
-  // not sweep) counts towards the burn and lowers the charge.
   const plan = async (transferCount: 1 | 2) => {
     const used = calls.slice(0, transferCount);
     const needed = used.reduce((sum, call) => sum + transferBurn(call, fees, head, lifetime), 0n);
@@ -535,7 +445,6 @@ async function planPayout(request: PayoutRequest, deps: TronPayoutDeps, lifetime
   if (planned === undefined) return pending(`no TRX/${token.asset} price to convert the network cost`);
   if (planned.split === undefined) return tooSmall;
   if (planned.split.platformFee + planned.reimbursement === 0n) {
-    // Nothing for the platform: one transfer, so less TRX is needed.
     planned = await plan(1);
     if (planned === undefined) return pending(`no TRX/${token.asset} price to convert the network cost`);
     if (planned.split === undefined) return tooSmall;
@@ -565,7 +474,6 @@ async function planPayout(request: PayoutRequest, deps: TronPayoutDeps, lifetime
   return pending("gas top-up sent; waiting for it to land");
 }
 
-/** Signs the gas wallet's top-up, after checking it can pay the planned spend. */
 async function signTopUp(ctx: Context, gas: { key: string; address: string }, amount: bigint, spend: bigint): Promise<SignedTronTx | PayoutResult> {
   const { api } = ctx.deps;
   const [account, head] = await Promise.all([accountOf(api, gas.address), nowBlock(api)]);
@@ -583,7 +491,6 @@ async function signTopUp(ctx: Context, gas: { key: string; address: string }, am
   });
 }
 
-/** Signs the deposit's transfers (its TRX is there), saves, then sends them. */
 async function sendTransfers(ctx: Context, state: TronState, depositKey: string): Promise<PayoutResult> {
   const { api, token } = ctx.deps;
   const { request } = ctx;
@@ -635,7 +542,6 @@ async function followTopUp(ctx: Context, state: TronState): Promise<PayoutResult
   if (topUp === undefined) {
     return pending("saved Tron top-up is missing", `The saved Tron payout is in its top-up phase without a top-up (a bug). ${stillAt(request)}`);
   }
-  // Proof only from the solidified chain: those blocks can't be undone.
   const found = await tronSavedTxFate(api, topUp.signed, ctx.deps.lostMarginMs ?? DEFAULT_LOST_MARGIN_MS);
   if (found.fate === "wait") return pending(found.reason);
   if (found.fate === "can_land") {
@@ -644,7 +550,6 @@ async function followTopUp(ctx: Context, state: TronState): Promise<PayoutResult
   }
 
   if (found.fate === "lost") {
-    // Expired and not in any solidified block: it can never land.
     const gas = gasWalletOf(ctx.deps, request);
     if ("status" in gas) return gas;
     if (gas.address !== topUp.gasWallet) {
@@ -716,8 +621,6 @@ async function followTransfers(ctx: Context, state: TronState): Promise<PayoutRe
       for (const t of missing) await broadcast(api, t.signed!);
       return pending("USDT transfers sent; waiting for them to be solidified");
     }
-    // Expired and in no solidified block: they can never land. Rebuild
-    // those, save, then send.
     const depositKey = depositKeyOf(request);
     if (typeof depositKey !== "string") return depositKey;
     const head = await nowBlock(api);
@@ -750,18 +653,9 @@ async function followTransfers(ctx: Context, state: TronState): Promise<PayoutRe
   return { status: "paid", transfers: moved, ...(notes.length > 0 && { note: notes.join(" ") }) };
 }
 
-// A sweep that can't land soon is given up sooner: nothing waits for it, but
-// it is followed until it lands or is proven lost.
 const SWEEP_LIFETIME_MS = 2 * 60_000;
 
-/**
- * The adapter's afterPayout, once the payout is proven: sends what is left
- * of the top-up at the deposit back to the gas wallet, saved before it is
- * sent. Only a payout that topped up sweeps (other TRX at the deposit is not
- * the platform's), and only when the sweep brings back more than its
- * bandwidth would burn. It never touches the payout: a sweep that can never
- * land is left out, never rebuilt, and the TRX stays at the deposit.
- */
+// WHY: sweep only after a payout that topped up: other TRX at the deposit is not the platform's.
 export async function sweepTronDeposit(request: AfterPayoutRequest, deps: TronPayoutDeps): Promise<AfterPayoutResult> {
   const { api } = deps;
   const done = (transfers: Transfer[] = []): AfterPayoutResult => ({ status: "done", transfers });
@@ -787,13 +681,11 @@ export async function sweepTronDeposit(request: AfterPayoutRequest, deps: TronPa
   const free = await freeBandwidth(api, request.depositAddress, account.active, fees);
   if (free === undefined) return waiting("Tron bandwidth lookup failed");
   const lifetime = Math.min(deps.txLifetimeMs ?? DEFAULT_TX_LIFETIME_MS, SWEEP_LIFETIME_MS);
-  // The size with the whole balance as the amount: no smaller amount is longer.
   const size = transferSize({ kind: "trx", from: request.depositAddress, to, amount: account.balance }, head, lifetime);
   const amount = account.balance - bandwidthBurn([size], free, fees);
   const save = async (next: TronState) => await request.saveState(JSON.stringify(next));
 
   if (amount <= size * fees.bytesFee) {
-    // The decision is saved, so a later call answers the same.
     if (!(await save({ ...state, sweep: "none" }))) return waiting("another run saved this sweep first");
     return done();
   }
