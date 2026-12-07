@@ -1,30 +1,18 @@
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
-const lintTools = path.join(repoRoot, "tools", "lint");
+const oxlintBin = path.join(repoRoot, "node_modules", "oxlint", "bin", "oxlint");
 
-interface LintMessage {
-  ruleId: string | null;
-  severity: number;
+interface Diagnostic {
+  code: string;
+  severity: string;
   message: string;
-}
-
-interface Linter {
-  lintText(code: string, options: { filePath: string }): Promise<Array<{ messages: LintMessage[] }>>;
-}
-
-async function loadLinter(): Promise<Linter> {
-  if (!existsSync(path.join(lintTools, "node_modules", "eslint", "package.json"))) {
-    assert.fail("ESLint is not installed in tools/lint. Run `npm run lint:install`, then run this test again.");
-  }
-  const requireFromTools = createRequire(path.join(lintTools, "package.json"));
-  const { ESLint } = await import(pathToFileURL(requireFromTools.resolve("eslint")).href);
-  return new ESLint({ cwd: repoRoot, overrideConfigFile: path.join(lintTools, "eslint.config.js") });
+  filename: string;
 }
 
 interface RuleCase {
@@ -42,6 +30,7 @@ const cases: RuleCase[] = [
       { file: "src/chains/evm/example.ts", code: `export * from "../../../tests/helpers/http-app.js";\n` },
       { file: "src/invoice/example.ts", code: `const helpers = await import("../../tests/helpers/fake-env.js");\nexport { helpers };\n` },
       { file: "src/invoice/example.ts", code: `import type { Server } from "../../tests/helpers/http-app.js";\nexport type { Server };\n` },
+      { file: "src/invoice/example.ts", code: `import helpers = require("../../tests/helpers/fake-env.js");\nexport { helpers };\n` },
     ],
     good: [
       { file: "tests/invoice/example.test.ts", code: `import { fakeAppEnv } from "../helpers/fake-env.js";\nfakeAppEnv();\n` },
@@ -81,34 +70,83 @@ const cases: RuleCase[] = [
   },
 ];
 
-describe("architecture lint rules", () => {
-  let linter: Linter;
+interface Snippet {
+  rule: string;
+  expectBad: boolean;
+  file: string;
+  code: string;
+  lintedAs: string;
+}
 
-  before(async () => {
-    linter = await loadLinter();
+const snippets: Snippet[] = cases.flatMap(({ rule, bad, good }) => [
+  ...bad.map(({ file, code }) => ({ rule, expectBad: true, file, code })),
+  ...good.map(({ file, code }) => ({ rule, expectBad: false, file, code })),
+]).map((snippet, index) => {
+  const extension = snippet.file.endsWith(".test.ts") ? ".test.ts" : ".ts";
+  const lintedAs = path.join(path.dirname(snippet.file), `case-${index}${extension}`);
+  return { ...snippet, lintedAs };
+});
+
+function lintSnippets(): Map<string, Diagnostic[]> {
+  if (!existsSync(oxlintBin)) {
+    assert.fail("oxlint is not installed. Run `npm ci`, then run this test again.");
+  }
+  const sandbox = mkdtempSync(path.join(tmpdir(), "merchant-lint-rules-"));
+  try {
+    cpSync(path.join(repoRoot, ".oxlintrc.json"), path.join(sandbox, ".oxlintrc.json"));
+    cpSync(path.join(repoRoot, "lint"), path.join(sandbox, "lint"), { recursive: true });
+    for (const { lintedAs, code } of snippets) {
+      mkdirSync(path.join(sandbox, path.dirname(lintedAs)), { recursive: true });
+      writeFileSync(path.join(sandbox, lintedAs), code);
+    }
+
+    const run = spawnSync(process.execPath, [oxlintBin, "--format", "json", ...snippets.map(({ lintedAs }) => lintedAs)], {
+      cwd: sandbox,
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    assert.ok(run.status === 0 || run.status === 1, `oxlint exited with ${run.status} (${run.signal ?? "no signal"}): ${run.stderr}${run.stdout}`);
+
+    const output = JSON.parse(run.stdout) as { diagnostics: Diagnostic[]; number_of_files: number };
+    assert.equal(output.number_of_files, snippets.length, run.stdout);
+    const byFile = new Map<string, Diagnostic[]>(snippets.map(({ lintedAs }) => [lintedAs, []]));
+    for (const diagnostic of output.diagnostics) {
+      const found = byFile.get(path.normalize(diagnostic.filename));
+      assert.ok(found, `diagnostic for an unexpected file: ${JSON.stringify(diagnostic)}`);
+      found.push(diagnostic);
+    }
+    return byFile;
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+function ruleIdOf(diagnostic: Diagnostic): string {
+  const match = /^([\w-]+)\(([\w-]+)\)$/.exec(diagnostic.code);
+  return match ? `${match[1]}/${match[2]}` : diagnostic.code;
+}
+
+describe("architecture lint rules (oxlint)", () => {
+  let results: Map<string, Diagnostic[]>;
+
+  before(() => {
+    results = lintSnippets();
   });
 
-  async function problems(file: string, code: string): Promise<LintMessage[]> {
-    const [result] = await linter.lintText(code, { filePath: path.join(repoRoot, file) });
-    assert.ok(result, `no lint result for ${file}`);
-    return result.messages;
-  }
-
-  for (const { rule, bad, good } of cases) {
-    for (const { file, code } of bad) {
-      it(`${rule} reports ${JSON.stringify(code.split("\n")[0])} in ${file}`, async () => {
-        const found = await problems(file, code);
+  for (const { rule, expectBad, file, code, lintedAs } of snippets) {
+    const firstLine = JSON.stringify(code.split("\n")[0]);
+    if (expectBad) {
+      it(`${rule} reports ${firstLine} in ${file}`, () => {
+        const found = results.get(lintedAs) ?? [];
         assert.deepEqual(
-          found.map(({ ruleId, severity }) => ({ ruleId, severity })),
-          [{ ruleId: rule, severity: 2 }],
+          found.map((diagnostic) => ({ rule: ruleIdOf(diagnostic), severity: diagnostic.severity })),
+          [{ rule, severity: "error" }],
           JSON.stringify(found),
         );
       });
-    }
-
-    for (const { file, code } of good) {
-      it(`${rule} allows ${JSON.stringify(code.split("\n")[0])} in ${file}`, async () => {
-        assert.deepEqual(await problems(file, code), []);
+    } else {
+      it(`${rule} allows ${firstLine} in ${file}`, () => {
+        assert.deepEqual(results.get(lintedAs), []);
       });
     }
   }

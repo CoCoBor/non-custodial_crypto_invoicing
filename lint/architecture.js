@@ -1,8 +1,8 @@
 import path from "node:path";
 
-const repoRoot = path.resolve(import.meta.dirname, "../..");
+const repoRoot = path.resolve(import.meta.dirname, "..");
 
-export function forbidImports({ modules = [], folders = [], files = [], message }) {
+function forbidImports({ modules = [], folders = [], files = [], message }) {
   return {
     meta: {
       type: "problem",
@@ -48,3 +48,21 @@ export function forbidImports({ modules = [], folders = [], files = [], message 
     },
   };
 }
+
+export default {
+  meta: { name: "architecture" },
+  rules: {
+    "src-not-import-tests": forbidImports({
+      folders: ["tests"],
+      message: "App code must not depend on tests. Move what you need into src/ and import it from both.",
+    }),
+    "core-not-import-express": forbidImports({
+      modules: ["express"],
+      message: "Chain, transaction and money code must not know about HTTP. Keep express in the routes and middleware, and pass plain values in.",
+    }),
+    "adapters-not-import-payout-split": forbidImports({
+      files: ["src/money/payout-split"],
+      message: "Chain adapters get the fee split ready-made: use `request.split(received, networkCost)` from the PayoutRequest. Only core code builds it, with payoutSplit.",
+    }),
+  },
+};
