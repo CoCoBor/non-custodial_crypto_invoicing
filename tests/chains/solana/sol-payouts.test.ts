@@ -8,7 +8,7 @@ import type { ChainAdapter, PayoutCheckpoint, PayoutRequest, PayoutResult } from
 import { createSolAdapter, createSplTokenAdapter } from "../../../src/chains/sol.js";
 import type { SolanaRpc } from "../../../src/chains/solana-rpc.js";
 import { ceilDivide } from "../../../src/money/format.js";
-import { parseFeeRate, payerPaysAskedAmount } from "../../../src/money/payout-split.js";
+import { parseFeeRate, payerPaysAskedAmount, payoutSplit } from "../../../src/money/payout-split.js";
 import { sealSecret, type SealedSecret } from "../../../src/security/secret-envelope.js";
 import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
 import { rentExempt, startValidator, validatorMissing, type SolanaValidator } from "./validator.js";
@@ -131,7 +131,7 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
       destination: await newAddress(),
       destinationKind: "merchant_payout",
       receiveAsset: adapter.asset,
-      feeRate: FIVE_PERCENT,
+      split: payoutSplit({ feeRate: FIVE_PERCENT }),
       minimumAmount: amount,
       checkpoint: undefined,
       saveCheckpoint: async (next) => {
@@ -240,7 +240,7 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
   it("pays SOL at 0%: one transfer, the merchant gets all but the fee", async () => {
     await freshAdapters();
     const received = LAMPORTS_PER_SOL / 10n;
-    const d = await fundedDeposit(native, received, { feeRate: 0n });
+    const d = await fundedDeposit(native, received, { split: payoutSplit({ feeRate: 0n }) });
 
     const result = await payUntilPaid(native, d.request);
 
@@ -254,7 +254,7 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
     await freshAdapters();
     const received = LAMPORTS_PER_SOL;
     const exempt = (received * 3n) / 5n;
-    const d = await fundedDeposit(native, received, { destinationKind: "refund_route", feeExempt: exempt });
+    const d = await fundedDeposit(native, received, { destinationKind: "refund_route", split: payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: exempt }) });
     const platformFee = (received - exempt) / 20n;
 
     const result = await payUntilPaid(native, d.request);
@@ -532,7 +532,7 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
   it("pays a token at 0%: the platform transfer carries only the gas reimbursement", async () => {
     await freshAdapters();
     const received = 50n * ONE_TOKEN;
-    const d = await fundedDeposit(token, received, { feeRate: 0n });
+    const d = await fundedDeposit(token, received, { split: payoutSplit({ feeRate: 0n }) });
     const want = expectedTokenPayout(received, 0n, 2n);
 
     const result = await payUntilPaid(token, d.request);
@@ -553,7 +553,7 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
     await freshAdapters();
     const received = 1_000n * ONE_TOKEN;
     const exempt = 600n * ONE_TOKEN;
-    const d = await fundedDeposit(token, received, { destinationKind: "refund_route", feeExempt: exempt });
+    const d = await fundedDeposit(token, received, { destinationKind: "refund_route", split: payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: exempt }) });
     const want = expectedTokenPayout(received - exempt, FIVE_PERCENT, 2n);
 
     const result = await payUntilPaid(token, d.request);

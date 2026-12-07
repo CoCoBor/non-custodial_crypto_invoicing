@@ -16,7 +16,7 @@ import {
 } from "../../src/infrastructure/database/mongodb.js";
 import { runWatcherPass, type WatcherPorts } from "../../src/invoice/invoice.watcher.js";
 import { unusedSwap } from "../helpers/fake-swap.js";
-import { parseFeeRate, payerPaysAskedAmount, splitPayout } from "../../src/money/payout-split.js";
+import { parseFeeRate, payerPaysAskedAmount } from "../../src/money/payout-split.js";
 
 // One watcher pass, with the clock and the chains faked at the registry seam.
 // Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
@@ -421,7 +421,7 @@ describe("paying out", () => {
     assert.equal(request.destination, MERCHANT_ADDRESS);
     assert.equal(request.destinationKind, "merchant_payout");
     assert.equal(request.receiveAsset, "btc");
-    assert.equal(request.feeRate, parseFeeRate("0.01"));
+    assert.deepEqual(request.split(100_000n, 0n), { platformFee: 1_000n, merchantAmount: 99_000n });
     assert.equal(request.minimumAmount, 95_000n);
     assert.equal(request.depositKey.kind, "sealed_key");
     assert.equal(request.checkpoint, undefined);
@@ -436,7 +436,7 @@ describe("paying out", () => {
 
     await runWatcherPass(ports);
 
-    assert.equal(payoutCalls.find((r) => r.depositAddress === address)?.feeRate, parseFeeRate("0.02"));
+    assert.deepEqual(payoutCalls.find((r) => r.depositAddress === address)?.split(100_000n, 0n), { platformFee: 2_000n, merchantAmount: 98_000n });
   });
 
   it("saves the checkpoint as processing, with the planned transfers, before anything is sent", async () => {
@@ -740,7 +740,7 @@ describe("a payer-pays invoice", () => {
       const held = chain.get(request.depositAddress);
       if (held === undefined || held === "lookup fails") return { status: "pending", reason: "fake" };
       const received = held.reduce((sum, p) => sum + p.amount, 0n);
-      const split = splitPayout({ received, networkCost: realNetworkCost, feeRate: request.feeRate });
+      const split = request.split(received, realNetworkCost);
       if (split !== undefined) merchantGot.set(request.depositAddress, split.merchantAmount);
       return { status: "pending", reason: "fake" };
     });

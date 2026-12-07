@@ -15,7 +15,7 @@ import { createTronTokenAdapter } from "../../../src/chains/tron.js";
 import { tronAddressFromEvm } from "../../../src/chains/tron-address.js";
 import type { TronApi } from "../../../src/chains/tron-api.js";
 import { ceilDivide } from "../../../src/money/format.js";
-import { parseFeeRate, payerPaysAskedAmount } from "../../../src/money/payout-split.js";
+import { parseFeeRate, payerPaysAskedAmount, payoutSplit } from "../../../src/money/payout-split.js";
 import { sealSecret } from "../../../src/security/secret-envelope.js";
 import { blockbookIndexShim, dockerUnavailable, startTron, type TronNode } from "./tre.js";
 
@@ -124,7 +124,7 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
       destination: newAddress(),
       destinationKind: "merchant_payout",
       receiveAsset: "usdttrx",
-      feeRate: FIVE_PERCENT,
+      split: payoutSplit({ feeRate: FIVE_PERCENT }),
       minimumAmount: amount,
       checkpoint: undefined,
       saveCheckpoint: async (next) => {
@@ -306,7 +306,7 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
   it("pays at 0%: the platform transfer carries only the reimbursement", async () => {
     await freshAdapter();
     const received = 200n * ONE_USDT;
-    const d = await fundedDeposit(received, { feeRate: 0n });
+    const d = await fundedDeposit(received, { split: payoutSplit({ feeRate: 0n }) });
 
     const paid = await payUntilPaid(d.request);
     const want = await expectedFromChain(paid, received, 0n);
@@ -321,7 +321,7 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     await freshAdapter();
     const received = 200n * ONE_USDT;
     const exempt = 120n * ONE_USDT;
-    const d = await fundedDeposit(received, { destinationKind: "refund_route", feeExempt: exempt });
+    const d = await fundedDeposit(received, { destinationKind: "refund_route", split: payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: exempt }) });
 
     const paid = await payUntilPaid(d.request);
     const want = await expectedFromChain(paid, received - exempt, FIVE_PERCENT);

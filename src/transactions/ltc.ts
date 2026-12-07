@@ -1,10 +1,9 @@
 import litecore from "bitcore-lib-ltc";
 import { z } from "zod";
-import type { PayoutRequest, PayoutResult, Transfer } from "../chains/adapter.js";
+import type { PayoutRequest, PayoutResult, PayoutSplit, Transfer } from "../chains/adapter.js";
 import type { BlockbookApi } from "../chains/blockbook.js";
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
-import { splitPayout } from "../money/payout-split.js";
 import { openSecret } from "../security/secret-envelope.js";
 
 // Litecoin: LTC -> LTC payout from a P2PKH deposit.
@@ -35,10 +34,6 @@ const P2PKH_INPUT_SIZE = 148;
 // Spending size Litecoin Core assumes when it computes an output's dust threshold.
 const P2PKH_SPEND_SIZE = 148;
 const WITNESS_SPEND_SIZE = 67;
-
-// Merchant fee rates have 8 decimals: "0.005" = 0.5% = 500,000 / 10^8.
-const FEE_RATE_DECIMALS = 8;
-const FEE_RATE_SCALE = 10n ** BigInt(FEE_RATE_DECIMALS);
 
 const txIdSchema = z.string().regex(/^[0-9a-fA-F]{64}$/);
 const litoshiString = z.string().regex(/^[0-9]+$/); // digits only, so BigInt() can't throw
@@ -186,27 +181,26 @@ function getLtcDustLimit(address: string): bigint | undefined {
   );
 }
 
+const withoutPlatformFee: PayoutSplit = (received, networkCost) =>
+  received > networkCost ? { platformFee: 0n, merchantAmount: received - networkCost } : undefined;
+
 function calculateLtcPayout(
   total: bigint,
   txSize: number,
   feePerKb: bigint,
-  feeRate: bigint,
-  feeExempt: bigint,
+  split: PayoutSplit,
 ): { networkFee: bigint; platformFee: bigint; merchantAmount: bigint } | undefined {
   if (!Number.isSafeInteger(txSize) || txSize < 1) {
     throw new RangeError("txSize must be a positive integer");
   }
   if (feePerKb <= 0n) throw new RangeError("feePerKb must be positive");
   if (total < 0n) throw new RangeError("total must not be negative");
-  if (feeRate < 0n || feeRate >= FEE_RATE_SCALE) {
-    throw new RangeError("feeRate must be at least 0 and below 100%");
-  }
 
   const networkFee = ceilDivide(BigInt(txSize) * feePerKb, 1000n);
-  const split = splitPayout({ received: total, networkCost: networkFee, feeRate, feeExempt });
-  if (split === undefined) return undefined;
+  const shares = split(total, networkFee);
+  if (shares === undefined) return undefined;
 
-  return { networkFee, ...split };
+  return { networkFee, ...shares };
 }
 
 // One tx: merchant output, plus a platform output when the fee isn't dust.
@@ -216,8 +210,7 @@ function prepareLtcPayout(input: {
   platformAddress: string;
   merchantAddress: string;
   feePerKb: bigint;
-  feeRate: bigint;
-  feeExempt: bigint;
+  split: PayoutSplit;
   utxos: { txid: string; vout: number; amount: bigint }[];
 }):
   | {
@@ -228,15 +221,15 @@ function prepareLtcPayout(input: {
       outputs: { address: string; amount: bigint }[];
     }
   | undefined {
-  const { platformAddress, merchantAddress, feePerKb, feeRate, feeExempt, utxos } = input;
+  const { platformAddress, merchantAddress, feePerKb, split, utxos } = input;
   if (utxos.length === 0) return undefined;
 
   const total = utxos.reduce((sum, u) => sum + u.amount, 0n);
 
-  const payoutFor = (outputAddresses: string[], rate: bigint) => {
+  const payoutFor = (outputAddresses: string[], shareOf: PayoutSplit) => {
     const txSize = estimateLtcTxSize(utxos.length, outputAddresses);
     if (txSize === undefined) return undefined;
-    const payout = calculateLtcPayout(total, txSize, feePerKb, rate, feeExempt);
+    const payout = calculateLtcPayout(total, txSize, feePerKb, shareOf);
     if (payout === undefined) return undefined;
     return { ...payout, txSize };
   };
@@ -245,13 +238,13 @@ function prepareLtcPayout(input: {
   const platformDust = getLtcDustLimit(platformAddress);
   if (merchantDust === undefined || platformDust === undefined) return undefined;
 
-  const withPlatform = payoutFor([merchantAddress, platformAddress], feeRate);
+  const withPlatform = payoutFor([merchantAddress, platformAddress], split);
   if (withPlatform === undefined) return undefined;
 
   const payout =
     withPlatform.platformFee >= platformDust
       ? withPlatform
-      : payoutFor([merchantAddress], 0n);
+      : payoutFor([merchantAddress], withoutPlatformFee);
   if (payout === undefined) return undefined;
 
   if (payout.merchantAmount < merchantDust) return undefined;
@@ -429,8 +422,7 @@ export async function payOutLtc(
       platformAddress,
       merchantAddress: destination,
       feePerKb,
-      feeRate: request.feeRate,
-      feeExempt: request.feeExempt ?? 0n,
+      split: request.split,
       utxos,
     });
     if (payout === undefined) return { status: "too_small", reason: "LTC payout is too small after fees" };

@@ -16,7 +16,6 @@ import type { TronApi, TronTokenIndex } from "../chains/tron-api.js";
 import { bandwidthBytes, signTronTx, type RefBlock, type SignedTronTx, type TronCall } from "../chains/tron-tx.js";
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
-import { splitPayout } from "../money/payout-split.js";
 import { openSecret, type SealedSecret } from "../security/secret-envelope.js";
 
 // USDT (TRC-20) on Tron. A deposit is a fresh secp256k1 key per invoice.
@@ -584,7 +583,7 @@ async function planPayout(request: PayoutRequest, deps: TronPayoutDeps, lifetime
     const charged = topUp === 0n ? 0n : (estimatedBurn > deposit.balance ? estimatedBurn - deposit.balance : 0n) + ownFee;
     const reimbursement = await trxInTokenUnits(charged, deps);
     if (reimbursement === undefined) return undefined;
-    return { topUp, gasSpend, charged, reimbursement, split: splitPayout({ received, networkCost: reimbursement, feeRate: request.feeRate, feeExempt: request.feeExempt ?? 0n }) };
+    return { topUp, gasSpend, charged, reimbursement, split: request.split(received, reimbursement) };
   };
   const tooSmall: PayoutResult = { status: "too_small", reason: `${token.asset} payout is too small after the fee and the TRX network cost` };
   let planned = await plan(2);

@@ -7,7 +7,6 @@ import type {
   PayoutResult,
 } from "../chains/adapter.js";
 import { User } from "../database/users.model.js";
-import { splitPayout } from "../money/payout-split.js";
 import type { SwapPort, SwapQuote, SwapRef } from "../swap/swap-port.js";
 
 // Paying a deposit into a swap, and proving the swap delivered. Shared by the
@@ -50,19 +49,14 @@ export async function payIntoSwap(input: {
   recipient: string;
   maxLossBps: number;
   received: bigint;
-  request: Pick<PayoutRequest, "depositAddress" | "depositKey" | "feeRate" | "feeExempt" | "minimumAmount">;
+  request: Pick<PayoutRequest, "depositAddress" | "depositKey" | "split" | "minimumAmount">;
   save: (next: PayoutCheckpoint, quote: SwapQuote) => Promise<boolean>;
 }): Promise<SwapPayout> {
   const { adapter, request } = input;
 
   const estimate = await adapter.estimateNetworkCost();
   if (estimate === undefined) return { kind: "wait", reason: "network cost estimate unavailable" };
-  const split = splitPayout({
-    received: input.received,
-    networkCost: typeof estimate === "bigint" ? estimate : 0n,
-    feeRate: request.feeRate,
-    feeExempt: request.feeExempt ?? 0n,
-  });
+  const split = request.split(input.received, typeof estimate === "bigint" ? estimate : 0n);
   if (split === undefined) return { kind: "too_small", reason: "fees and network cost would take it all" };
 
   let amountIn = split.merchantAmount;

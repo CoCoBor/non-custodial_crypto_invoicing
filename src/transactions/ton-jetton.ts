@@ -10,7 +10,6 @@ import type {
 } from "../chains/adapter.js";
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
-import { splitPayout } from "../money/payout-split.js";
 import { openSecret, type SealedSecret } from "../security/secret-envelope.js";
 import type { PricePort } from "./evm.js";
 import {
@@ -643,7 +642,7 @@ async function start(ctx: Context): Promise<PayoutResult> {
         topUp === 0n ? 0n : jettonPayoutCharge({ depositDeployed: walletState.deployed, newJettonWallets, depositTon: account.balance });
       const reimbursement = await tonInTokenUnits(charged, jetton, deps.getPrice);
       if (reimbursement === undefined) return undefined;
-      return { topUp, gasSpend, charged, reimbursement, split: splitPayout({ received, networkCost: reimbursement, feeRate: request.feeRate, feeExempt: request.feeExempt ?? 0n }) };
+      return { topUp, gasSpend, charged, reimbursement, split: request.split(received, reimbursement) };
     };
     let planned = await plan(2);
     if (planned === undefined) return pending(`no TON/${jetton.asset} price to convert the network cost`);

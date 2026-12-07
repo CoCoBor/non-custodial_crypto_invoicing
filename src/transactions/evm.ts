@@ -2,11 +2,10 @@ import { AbiCoder, getAddress, id, isAddress, keccak256, Transaction, Wallet } f
 import { z } from "zod";
 
 import type { AssetId } from "../assets/payout-address.js";
-import type { PayoutRequest, PayoutResult, Transfer } from "../chains/adapter.js";
+import type { PayoutRequest, PayoutResult, PayoutSplit, Transfer } from "../chains/adapter.js";
 import type { EvmRpc } from "../chains/evm-rpc.js";
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
-import { splitPayout } from "../money/payout-split.js";
 import { openSecret, type SealedSecret, type SecretPurpose } from "../security/secret-envelope.js";
 
 // Payouts from an EVM deposit (Ethereum, BNB Smart Chain), in the native
@@ -481,15 +480,14 @@ async function sweepOutcome(
  * (a 0% rate, or money that already paid it), so only one transfer's gas.
  * undefined: too small to forward.
  */
-export function decideTransferCount(input: { balance: bigint; gasPrice: bigint; feeRate: bigint; feeExempt?: bigint }) {
-  const { balance, gasPrice, feeRate } = input;
-  const feeExempt = input.feeExempt ?? 0n;
+export function decideTransferCount(input: { balance: bigint; gasPrice: bigint; split: PayoutSplit }) {
+  const { balance, gasPrice, split } = input;
   // The fee does not depend on the network cost, so a zero-cost split shows it.
-  const fee = splitPayout({ received: balance, networkCost: 0n, feeRate, feeExempt })?.platformFee ?? 0n;
+  const fee = split(balance, 0n)?.platformFee ?? 0n;
   const transfers = fee === 0n ? 1n : 2n;
   const networkCost = gasPrice * TRANSFER_GAS * transfers;
-  const split = splitPayout({ received: balance, networkCost, feeRate, feeExempt });
-  return split === undefined ? undefined : { ...split, networkCost };
+  const shares = split(balance, networkCost);
+  return shares === undefined ? undefined : { ...shares, networkCost };
 }
 
 export async function estimateEvmNativeNetworkCost(deps: { chain: EvmChain; rpc: EvmRpc }): Promise<bigint | undefined> {
@@ -531,7 +529,7 @@ export async function payOutEvmNative(
     };
   }
 
-  const split = decideTransferCount({ balance, gasPrice, feeRate: request.feeRate, feeExempt: request.feeExempt ?? 0n });
+  const split = decideTransferCount({ balance, gasPrice, split: request.split });
   if (split === undefined) return { status: "too_small", reason: `${chain.label} payout is too small after fees` };
 
   const txs = [
@@ -678,7 +676,7 @@ export async function payOutEvmToken(request: PayoutRequest, deps: EvmTokenPayou
     const charged = topUp === 0n ? 0n : (estimated > depositGas ? estimated - depositGas : 0n) + gasPrice * TRANSFER_GAS;
     const reimbursement = await nativeInTokenUnits(charged, deps);
     if (reimbursement === undefined) return undefined;
-    const split = splitPayout({ received, networkCost: reimbursement, feeRate: request.feeRate, feeExempt: request.feeExempt ?? 0n });
+    const split = request.split(received, reimbursement);
     // What is left of the top-up once the transfers used no more than their
     // estimates: the margin, less the sweep's own gas. Worth sending only if
     // it brings back more than it costs.

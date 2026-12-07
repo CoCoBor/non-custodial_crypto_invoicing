@@ -4,7 +4,7 @@ import { after, before, describe, it } from "node:test";
 import { DepositUnavailableError, type ChainAdapter, type PayoutCheckpoint, type PayoutRequest, type PayoutResult } from "../../../src/chains/adapter.js";
 import { createMoneroRpc, type MoneroRpc } from "../../../src/chains/monero-rpc.js";
 import { createXmrAdapter } from "../../../src/chains/xmr.js";
-import { payerPaysAskedAmount, splitPayout } from "../../../src/money/payout-split.js";
+import { payerPaysAskedAmount, payoutSplit, splitPayout } from "../../../src/money/payout-split.js";
 import { findMoneroBinDir, moneroMissing, must, PLATFORM_LOGIN, startMoneroRegtest, type MoneroRegtest } from "./regtest.js";
 
 // The XMR adapter on a real Monero regtest chain (monerod + monero-wallet-rpc
@@ -78,7 +78,7 @@ describe("XMR adapter with no platform wallet configured", () => {
       destination: "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A",
       destinationKind: "merchant_payout",
       receiveAsset: "xmr",
-      feeRate: FIVE_PERCENT,
+      split: payoutSplit({ feeRate: FIVE_PERCENT }),
       minimumAmount: 1n,
       checkpoint: undefined,
       saveCheckpoint: async () => true,
@@ -103,7 +103,7 @@ describe("XMR adapter on a regtest chain", { skip }, () => {
     destination: merchantSubaddress.address,
     destinationKind: "merchant_payout",
     receiveAsset: "xmr",
-    feeRate: FIVE_PERCENT,
+    split: payoutSplit({ feeRate: FIVE_PERCENT }),
     minimumAmount: 1n,
     saveCheckpoint: overrides.save,
     ...overrides,
@@ -246,7 +246,7 @@ describe("XMR adapter on a regtest chain", { skip }, () => {
     const deposit = await fundedDeposit([XMR]);
     const feeBefore = await unlockedAt(chain.wallets.fee);
 
-    const { result, store } = await payOut(deposit, { feeRate: 0n, destination: chain.addresses.merchant });
+    const { result, store } = await payOut(deposit, { split: payoutSplit({ feeRate: 0n }), destination: chain.addresses.merchant });
 
     assert.equal(result.status, "paid", show(result));
     const paid = result as Extract<PayoutResult, { status: "paid" }>;
@@ -262,7 +262,7 @@ describe("XMR adapter on a regtest chain", { skip }, () => {
 
     const { result, store } = await payOut(deposit, {
       destinationKind: "refund_route",
-      feeExempt: (XMR * 3n) / 5n,
+      split: payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: (XMR * 3n) / 5n }),
       destination: chain.addresses.merchant,
     });
 

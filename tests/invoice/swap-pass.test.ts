@@ -7,7 +7,6 @@ import type { Db } from "mongodb";
 import type { ChainAdapter, ChainPayment, PayoutRequest, PayoutResult } from "../../src/chains/adapter.js";
 import { connectToMongoDb, disconnectFromMongoDB } from "../../src/infrastructure/database/mongodb.js";
 import { runWatcherPass, type WatcherPorts } from "../../src/invoice/invoice.watcher.js";
-import { splitPayout } from "../../src/money/payout-split.js";
 import { sealSecret } from "../../src/security/secret-envelope.js";
 import {
   refundRouteEventId,
@@ -140,7 +139,7 @@ function fakeChains(options: { cost?: bigint; estimate?: bigint } = {}) {
     const unspent = held.payments.filter((p) => p.confirmations >= 1 && !held.spent.has(p.txid));
     const total = unspent.reduce((sum, p) => sum + p.amount, 0n);
     if (total <= 0n || total < request.minimumAmount) return { status: "pending", reason: "deposit below the minimum" };
-    const split = splitPayout({ received: total, networkCost: cost, feeRate: request.feeRate, feeExempt: request.feeExempt ?? 0n });
+    const split = request.split(total, cost);
     if (split === undefined) return { status: "too_small", reason: "fake: too small" };
     counter += 1;
     const txid = `btc-tx-${counter}`;

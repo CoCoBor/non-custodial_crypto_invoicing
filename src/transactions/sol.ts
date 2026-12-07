@@ -28,11 +28,10 @@ import {
 import { z } from "zod";
 
 import type { AssetId } from "../assets/payout-address.js";
-import type { PayoutCheckpoint, PayoutRequest, PayoutResult, Transfer } from "../chains/adapter.js";
+import type { PayoutCheckpoint, PayoutRequest, PayoutResult, PayoutSplit, Transfer } from "../chains/adapter.js";
 import type { SolanaRpc } from "../chains/solana-rpc.js";
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
-import { splitPayout } from "../money/payout-split.js";
 import { openSecret, type SealedSecret } from "../security/secret-envelope.js";
 import type { PricePort } from "./evm.js";
 
@@ -536,14 +535,13 @@ async function saveAndSend(
 function planSol(input: {
   total: bigint;
   priorityFee: bigint;
-  feeRate: bigint;
-  feeExempt: bigint;
+  split: PayoutSplit;
   platformLamports: bigint;
   destinationLamports: bigint;
   rentMinimum: bigint;
 }) {
   const cost = networkFee(1n, SOL_PAYOUT_COMPUTE_UNITS, input.priorityFee);
-  const split = splitPayout({ received: input.total, networkCost: cost, feeRate: input.feeRate, feeExempt: input.feeExempt });
+  const split = input.split(input.total, cost);
   if (split === undefined) return undefined;
   let { platformFee, merchantAmount } = split;
   if (platformFee > 0n && input.platformLamports + platformFee < input.rentMinimum) {
@@ -618,8 +616,7 @@ async function startSol(request: PayoutRequest, deps: SolPayoutDeps): Promise<Pa
   const plan = planSol({
     total,
     priorityFee,
-    feeRate: request.feeRate,
-    feeExempt: request.feeExempt ?? 0n,
+    split: request.split,
     platformLamports: platformWallet.lamports,
     destinationLamports: receiver.lamports,
     rentMinimum,
@@ -828,7 +825,7 @@ async function startSplToken(request: PayoutRequest, deps: SplPayoutDeps): Promi
   const gasSpend = tokenPayoutFee(priorityFee) + accountsToCreate * tokenRent;
   const reimbursement = await lamportsInTokenUnits(gasSpend, token, deps.getPrice);
   if (reimbursement === undefined) return { status: "pending", reason: `no SOL/${token.asset} price to convert the network cost` };
-  const split = splitPayout({ received, networkCost: reimbursement, feeRate: request.feeRate, feeExempt: request.feeExempt ?? 0n });
+  const split = request.split(received, reimbursement);
   if (split === undefined) return { status: "too_small", reason: `${token.asset} payout is too small after the fee, the network cost and the rent` };
   const platformAmount = split.platformFee + reimbursement;
 

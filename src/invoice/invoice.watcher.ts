@@ -10,6 +10,7 @@ import type {
 } from "../chains/adapter.js";
 import { chainAdapters, depositAssets } from "../chains/registry.js";
 import { Invoice } from "../database/invoices.model.js";
+import { payoutSplit } from "../money/payout-split.js";
 import { LATE_PAYMENT_NOTE_PREFIX } from "../swap/near.js";
 import { swapProvider } from "../swap/registry.js";
 import type { SwapPort, SwapRef } from "../swap/swap-port.js";
@@ -318,7 +319,7 @@ async function payOut(invoiceId: string, adapter: ChainAdapter, ports: WatcherPo
   if (isSwap) await followSwap(invoiceId, ports);
 }
 
-/** Why a payout can't start, or what it needs: the deposit key and the fee rate. */
+/** Why a payout can't start, or what it needs: the deposit key and the fee split from its rate. */
 async function payoutBasics(invoice: PayoutInvoice) {
   const nothingSent = `Nothing was sent: all funds are still at deposit address ${invoice.address}.`;
   const depositKey = depositKeyOf(invoice);
@@ -329,7 +330,7 @@ async function payoutBasics(invoice: PayoutInvoice) {
   if (typeof feeRate === "string") {
     return `${feeRate}. ${nothingSent} Fix the rate, then set the invoice back to "confirmed" to retry.`;
   }
-  return { depositKey, feeRate };
+  return { depositKey, split: payoutSplit({ feeRate }) };
 }
 
 const stopped = (message: string): PayoutResult => ({ status: "failed", message: `Payout stopped: ${message}`, transfers: [] });
@@ -366,7 +367,7 @@ async function requestPayout(
     destination,
     destinationKind: isSwap ? "swap_deposit" : "merchant_payout",
     receiveAsset: adapter.asset,
-    feeRate: basics.feeRate,
+    split: basics.split,
     minimumAmount: acceptedPaymentAmount(invoice),
     checkpoint,
     saveCheckpoint: async (next) => {
@@ -437,7 +438,7 @@ async function startSwap(invoice: PayoutInvoice, adapter: ChainAdapter, ports: W
     request: {
       depositAddress: invoice.address,
       depositKey: basics.depositKey,
-      feeRate: basics.feeRate,
+      split: basics.split,
       minimumAmount: acceptedPaymentAmount(invoice),
     },
     save: async (next, quote) => {

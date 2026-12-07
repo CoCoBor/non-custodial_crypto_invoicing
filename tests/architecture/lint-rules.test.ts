@@ -63,6 +63,22 @@ const cases: RuleCase[] = [
       { file: "src/chains/example.ts", code: `import { rateLimit } from "express-rate-limit";\nexport { rateLimit };\n` },
     ],
   },
+  {
+    rule: "architecture/adapters-not-import-payout-split",
+    bad: [
+      { file: "src/transactions/example.ts", code: `import { splitPayout } from "../money/payout-split.js";\nexport { splitPayout };\n` },
+      { file: "src/chains/example.ts", code: `import { FEE_RATE_SCALE } from "../money/payout-split.js";\nexport { FEE_RATE_SCALE };\n` },
+      { file: "src/chains/evm/example.ts", code: `export * from "../../money/payout-split.js";\n` },
+      { file: "src/transactions/example.ts", code: `import type { payoutSplit } from "../money/payout-split";\nexport type { payoutSplit };\n` },
+      { file: "src/transactions/example.ts", code: `const money = await import("../money/payout-split.ts");\nexport { money };\n` },
+    ],
+    good: [
+      { file: "src/invoice/example.ts", code: `import { payoutSplit } from "../money/payout-split.js";\nexport { payoutSplit };\n` },
+      { file: "src/transactions/example.ts", code: `import { ceilDivide } from "../money/format.js";\nexport { ceilDivide };\n` },
+      { file: "src/transactions/example.ts", code: `import type { PayoutSplit } from "../chains/adapter.js";\nexport type { PayoutSplit };\n` },
+      { file: "tests/chains/example.test.ts", code: `import { payoutSplit } from "../../src/money/payout-split.js";\nexport { payoutSplit };\n` },
+    ],
+  },
 ];
 
 describe("architecture lint rules", () => {

@@ -6,11 +6,12 @@ import type {
   PayoutCheckpoint,
   PayoutRequest,
   PayoutResult,
+  PayoutSplit,
   Transfer,
 } from "../chains/adapter.js";
 import { Invoice } from "../database/invoices.model.js";
 import { User } from "../database/users.model.js";
-import { splitPayout } from "../money/payout-split.js";
+import { payoutSplit } from "../money/payout-split.js";
 import { LATE_PAYMENT_NOTE_PREFIX } from "../swap/near.js";
 import type { SwapPort, SwapRef } from "../swap/swap-port.js";
 import {
@@ -408,19 +409,19 @@ async function startRoute(watch: Watch, ready: LedgerPayment[]): Promise<void> {
   }
 
   const n = nextRouteNumber(invoice);
-  const feeExempt = feePaidMoney(invoice, n);
+  const split = payoutSplit({ feeRate, feeExempt: feePaidMoney(invoice, n) });
   if (destination.source === "swap_to_receive_coin") {
-    return await startSwapRoute(watch, ready, destination, depositKey, feeRate, feeExempt);
+    return await startSwapRoute(watch, ready, destination, depositKey, split);
   }
 
   // F1 with the expected network cost first; the chain's own dust or rent
   // limit is the adapter's too_small below.
   const estimate = await adapter.estimateNetworkCost();
-  if (typeof estimate === "bigint" && splitPayout({ received: totalOf(ready), networkCost: estimate, feeRate, feeExempt }) === undefined) {
+  if (typeof estimate === "bigint" && split(totalOf(ready), estimate) === undefined) {
     return await save(watch, { outcome: "too_small_to_forward" });
   }
 
-  const route = routeRequest(watch, { n, ...destination }, undefined, depositKey, feeRate, feeExempt);
+  const route = routeRequest(watch, { n, ...destination }, undefined, depositKey, split);
   const result = await adapter.payout(route.request);
   await recordRouteResult(watch, route, result);
 }
@@ -435,8 +436,7 @@ async function startSwapRoute(
   ready: LedgerPayment[],
   destination: Extract<Destination, { source: "swap_to_receive_coin" }>,
   depositKey: PayoutRequest["depositKey"],
-  feeRate: bigint,
-  feeExempt: bigint,
+  split: PayoutSplit,
 ): Promise<void> {
   const { invoice, adapter } = watch;
   const n = nextRouteNumber(invoice);
@@ -448,7 +448,7 @@ async function startSwapRoute(
     recipient: destination.recipient,
     maxLossBps: await maxLossOf(invoice),
     received: totalOf(ready),
-    request: { depositAddress: invoice.address, depositKey, feeRate, feeExempt, minimumAmount: 1n },
+    request: { depositAddress: invoice.address, depositKey, split, minimumAmount: 1n },
     save: async (next, quote) =>
       await saver.save(next, {
         destination: quote.depositAddress,
@@ -496,7 +496,8 @@ async function followRoute(watch: Watch, stored: StoredRoute): Promise<void> {
       networkCost: BigInt(stored.network_fee || "0"),
     },
   };
-  const route = routeRequest(watch, stored, checkpoint, depositKey, feeRate, feePaidMoney(invoice, stored.n));
+  const split = payoutSplit({ feeRate, feeExempt: feePaidMoney(invoice, stored.n) });
+  const route = routeRequest(watch, stored, checkpoint, depositKey, split);
   const result = await watch.adapter.payout(route.request);
   await recordRouteResult(watch, route, result);
 }
@@ -613,8 +614,7 @@ function routeRequest(
   route: { n: number; destination: string; source: StoredRoute["source"]; started_at?: number; swept?: string },
   checkpoint: PayoutCheckpoint | undefined,
   depositKey: PayoutRequest["depositKey"],
-  feeRate: bigint,
-  feeExempt: bigint,
+  split: PayoutSplit,
 ): RouteRun & { request: PayoutRequest } {
   const saver = routeSaver(watch, route, checkpoint);
   const request: PayoutRequest = {
@@ -623,8 +623,7 @@ function routeRequest(
     destination: route.destination,
     destinationKind: route.source === "swap_to_receive_coin" ? "swap_deposit" : "refund_route",
     receiveAsset: watch.adapter.asset,
-    feeRate,
-    feeExempt,
+    split,
     // Forward whatever the deposit holds: a fixed minimum could never be met
     // once a storage fee (TON) has taken part of it.
     minimumAmount: 1n,

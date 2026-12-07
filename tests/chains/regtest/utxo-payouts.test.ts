@@ -8,7 +8,7 @@ import type { ChainAdapter, PayoutCheckpoint, PayoutRequest, PayoutResult } from
 import { createBlockbookApi } from "../../../src/chains/blockbook.js";
 import { createBtcAdapter } from "../../../src/chains/btc.js";
 import { createLtcAdapter } from "../../../src/chains/ltc.js";
-import { parseFeeRate, payerPaysAskedAmount } from "../../../src/money/payout-split.js";
+import { parseFeeRate, payerPaysAskedAmount, payoutSplit } from "../../../src/money/payout-split.js";
 import { startBlockbookShim, type BlockbookShim } from "./blockbook-shim.js";
 import { dockerUnavailable, startRegtestNode, type RegtestNode, type UtxoChain } from "./node.js";
 
@@ -113,7 +113,7 @@ for (const { chain, lib, tooSmall, makeAdapter } of CHAINS) {
         destination: p2pkh(),
         destinationKind: "merchant_payout",
         receiveAsset: chain,
-        feeRate: FIVE_PERCENT,
+        split: payoutSplit({ feeRate: FIVE_PERCENT }),
         minimumAmount: amounts.reduce((a, b) => a + b, 0n),
         checkpoint: undefined,
         saveCheckpoint: async (next) => {
@@ -186,7 +186,7 @@ for (const { chain, lib, tooSmall, makeAdapter } of CHAINS) {
 
     it("pays the merchant at 0%: no platform output, the merchant gets all but the network cost", async () => {
       freshPlatform();
-      const d = await fundedDeposit([RECEIVED], { feeRate: 0n });
+      const d = await fundedDeposit([RECEIVED], { split: payoutSplit({ feeRate: 0n }) });
       const cost = networkCost([25]);
 
       const result = await payUntilPaid(d.request);
@@ -201,7 +201,7 @@ for (const { chain, lib, tooSmall, makeAdapter } of CHAINS) {
     it("charges the fee only on the part of the money that has not paid it yet (a refunded swap's money)", async () => {
       freshPlatform();
       const exempt = (RECEIVED * 3n) / 5n;
-      const d = await fundedDeposit([RECEIVED], { destinationKind: "refund_route", feeExempt: exempt });
+      const d = await fundedDeposit([RECEIVED], { destinationKind: "refund_route", split: payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: exempt }) });
       const cost = networkCost([25, 22]);
       const platformFee = ((RECEIVED - exempt) * FIVE_PERCENT + 10n ** 8n - 1n) / 10n ** 8n;
 

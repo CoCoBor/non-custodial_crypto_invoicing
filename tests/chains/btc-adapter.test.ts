@@ -6,7 +6,7 @@ import bitcore from "bitcore-lib";
 
 import type { PayoutCheckpoint, PayoutRequest } from "../../src/chains/adapter.js";
 import { createBtcAdapter } from "../../src/chains/btc.js";
-import { parseFeeRate } from "../../src/money/payout-split.js";
+import { parseFeeRate, payoutSplit } from "../../src/money/payout-split.js";
 
 // The BTC chain adapter's payout steps, with Blockbook stubbed. Signing is
 // real (bitcore); nothing reaches a node. The Blockbook replies are written
@@ -76,7 +76,7 @@ async function fundedDeposit(amounts: bigint[], fields: Partial<PayoutRequest> =
     destination: MERCHANT,
     destinationKind: "merchant_payout",
     receiveAsset: "btc",
-    feeRate: parseFeeRate("0.05")!,
+    split: payoutSplit({ feeRate: parseFeeRate("0.05")! }),
     minimumAmount: amounts.reduce((a, b) => a + b, 0n),
     checkpoint,
     saveCheckpoint: async (next) => {
@@ -182,7 +182,7 @@ describe("a BTC payout through the adapter", () => {
   });
 
   it("sends no platform transfer at a 0% fee", async () => {
-    const d = await fundedDeposit([RECEIVED], { feeRate: 0n });
+    const d = await fundedDeposit([RECEIVED], { split: payoutSplit({ feeRate: 0n }) });
 
     await btc.payout(d.request());
 
@@ -192,12 +192,12 @@ describe("a BTC payout through the adapter", () => {
 
   it("charges the fee only on money that has not paid it yet, and sends no platform transfer when none is due", async () => {
     // 5% of (100,000 − 60,000) = 2,000; merchant 100,000 − 2,000 − 2,230 = 95,770.
-    const part = await fundedDeposit([RECEIVED], { destinationKind: "refund_route", feeExempt: 60_000n });
+    const part = await fundedDeposit([RECEIVED], { destinationKind: "refund_route", split: payoutSplit({ feeRate: parseFeeRate("0.05")!, feeExempt: 60_000n }) });
     await btc.payout(part.request());
     assert.equal(part.saved[0]!.plan.platformFee, 2_000n);
     assert.equal(part.saved[0]!.plan.transfers[0]!.amount, 95_770n);
 
-    const all = await fundedDeposit([RECEIVED], { destinationKind: "refund_route", feeExempt: RECEIVED });
+    const all = await fundedDeposit([RECEIVED], { destinationKind: "refund_route", split: payoutSplit({ feeRate: parseFeeRate("0.05")!, feeExempt: RECEIVED }) });
     await btc.payout(all.request());
     assert.deepEqual(all.saved[0]!.plan.transfers.map((t) => t.kind), ["refund_route"]);
     assert.equal(all.saved[0]!.plan.platformFee, 0n);
