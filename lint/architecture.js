@@ -276,6 +276,81 @@ function noHttpReplies({ typeNames, message }) {
   };
 }
 
+const MAX_REASON_LINES = 2;
+
+function isCommentDirective(comment) {
+  const text = comment.value.trim();
+  if (comment.type === "Shebang") return true;
+  if (/^(oxlint|eslint)-(disable|enable)\b/.test(text)) return true;
+  if (comment.type !== "Line") return false;
+  return text.startsWith("@ts-expect-error") || /^\/\s*<reference\s/.test(comment.value);
+}
+
+function commentPolicy({ testFolders, message }) {
+  return {
+    meta: {
+      type: "problem",
+      schema: [],
+      messages: {
+        unprefixed: `A comment here must start with {{ prefixes }}. ${message}`,
+        block: `Block comments (/* */ and /** */) are not allowed here: write a // line comment starting with {{ prefixes }}. ${message}`,
+        tooLong: `A {{ prefixes }} comment is at most ${MAX_REASON_LINES} lines. ${message}`,
+      },
+    },
+    create(context) {
+      const file = path.resolve(context.physicalFilename);
+      const inTests = testFolders.some((folder) => file.startsWith(path.resolve(repoRoot, folder) + path.sep));
+      const prefixes = inTests ? ["WHY:", "DECISION:"] : ["WHY:"];
+      const data = { prefixes: prefixes.join(" or ") };
+
+      return {
+        Program() {
+          const sourceCode = context.sourceCode;
+          const text = sourceCode.text;
+          let reason = undefined;
+
+          const ownLine = (comment) => {
+            const lineStart = text.lastIndexOf("\n", comment.range[0] - 1) + 1;
+            return text.slice(lineStart, comment.range[0]).trim() === "";
+          };
+          const report = (comment, messageId) => context.report({ loc: comment.loc, messageId, data });
+
+          for (const comment of sourceCode.getAllComments()) {
+            if (isCommentDirective(comment)) {
+              reason = undefined;
+              continue;
+            }
+            if (comment.type !== "Line") {
+              reason = undefined;
+              report(comment, "block");
+              continue;
+            }
+            const body = comment.value.trim();
+            if (prefixes.some((prefix) => body.startsWith(prefix))) {
+              reason = ownLine(comment) ? { endLine: comment.loc.end.line, lines: 1 } : undefined;
+              continue;
+            }
+            const continues = reason !== undefined && ownLine(comment) && comment.loc.start.line === reason.endLine + 1;
+            if (!continues) {
+              reason = undefined;
+              report(comment, "unprefixed");
+              continue;
+            }
+            reason = { endLine: comment.loc.end.line, lines: reason.lines + 1 };
+            if (reason.lines > MAX_REASON_LINES) {
+              reason = undefined;
+              report(comment, "tooLong");
+            }
+          }
+        },
+      };
+    },
+  };
+}
+
+const COMMENT_POLICY =
+  "Keep a comment only when deleting it could let a careful reader lose money or data, or break a protocol or security rule, and no name, type or test can say it. Say what the code does with names, types and tests; put other knowledge in docs/code-notes.md.";
+
 const ROUTES_QUOTE_VIA_COIN_QUOTE =
   "A route prices an invoice in a coin only through src/invoice/coin-quote.ts (quoteInvoice, coinsAtLeastMinimum), and answers each QuoteRefusal in one exhaustive switch. Don't rebuild the price, payer-pays, minimum or deposit steps in a route.";
 
@@ -343,5 +418,6 @@ export default {
       message:
         "Money leaves a deposit only through src/invoice/deposit-payout.ts (sendPayout, followSwap), which builds the fee split once. Give your flow a PayoutSlot instead of calling the adapter or the swap steps yourself.",
     }),
+    "comment-policy": commentPolicy({ testFolders: ["tests"], message: COMMENT_POLICY }),
   },
 };

@@ -14,7 +14,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "watch:once": "tsx src/invoices/run-watcher-once.ts",
-    "lint": "oxlint src tests",
+    "lint": "oxlint src tests lint",
     "hooks:install": "git config core.hooksPath .githooks"
   },
   "dependencies": {
