@@ -42,8 +42,6 @@ import {
 } from "./swap-payout.js";
 import { ROUTE_GRACE_MS } from "./watch-window.js";
 
-export { watchUntil } from "./watch-window.js";
-
 // The 7-day watch of a closed invoice's deposit, and refund routing: money
 // that is not the merchant's payout (partial money at expiry, money after a
 // cancel, expiry or completion) goes, F1 fees taken, to the merchant's refund

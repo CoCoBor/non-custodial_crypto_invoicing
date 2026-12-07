@@ -15,7 +15,7 @@ import { LATE_PAYMENT_NOTE_PREFIX } from "../swap/near.js";
 import { swapProvider } from "../swap/registry.js";
 import type { SwapPort, SwapRef } from "../swap/swap-port.js";
 import { assetsWithAfterPayout, invoicesAfterPayout, runAfterPayouts } from "./after-payout.js";
-import { closedInvoicesToWatch, watchClosedInvoice, watchUntil } from "./closed-watch.js";
+import { closedInvoicesToWatch, watchClosedInvoice } from "./closed-watch.js";
 import {
   depositKeyOf,
   destinationAmount,
@@ -25,9 +25,9 @@ import {
   STUCK_PAYOUT_MS,
 } from "./deposit-payout.js";
 import { getPaymentStatus } from "./invoice.function.js";
+import { moveInvoice, moveInvoices } from "./invoice-status.js";
 import { totalOf } from "./payment-ledger.js";
 import { acceptedPaymentAmount } from "./payment-rules.js";
-import { logStatusChange } from "./status-log.js";
 import {
   hintSwapStart,
   maxLossOf,
@@ -39,6 +39,7 @@ import {
   swapRecordFields,
   swapRefOf,
 } from "./swap-payout.js";
+import { watchUntil } from "./watch-window.js";
 
 export type WatcherPorts = {
   now: () => number;
@@ -59,11 +60,10 @@ export async function runWatcherPass(
   // A merchant's-list or swap invoice has no deposit address until the payer picks
   // a coin, so there is nothing on chain to look at: only the clock.
   const now = ports.now();
-  await Invoice.updateMany(
-    {
+  await moveInvoices({
+    where: {
       mode: { $in: ["merchant_list", "swap"] },
       crypto: "",
-      status: "waiting",
       $expr: {
         $lte: [
           { $add: ["$timestamps.waiting", { $multiply: ["$lifetime", 60_000] }] },
@@ -71,11 +71,10 @@ export async function runWatcherPass(
         ],
       },
     },
-    {
-      $set: { status: "expired", "timestamps.expired": now, watch_until: watchUntil(now) },
-      ...logStatusChange("waiting", "expired", now),
-    },
-  ).exec();
+    from: "waiting",
+    to: "expired",
+    at: now,
+  });
 
   // Listed first, so an invoice that closes in this pass is watched from the
   // next one: its deposit was just looked at.
@@ -221,26 +220,20 @@ async function checkPayments(invoiceId: string, adapter: ChainAdapter, ports: Wa
     if (receivedAmount > 0n) outcome = "partially_paid";
   }
 
-  const changes: Record<string, unknown> = {
-    payments,
-    paid_amount: receivedAmount.toString(),
-    status: newStatus,
-    "tx.in": payments[0]?.txid ?? "",
-  };
-  if (outcome) changes.outcome = outcome;
-  if (
-    newStatus !== currentStatus &&
-    (newStatus === "confirmed" || newStatus === "confirming" || newStatus === "expired")
-  ) {
-    changes[`timestamps.${newStatus}`] = now;
-  }
-  if (newStatus === "expired") changes.watch_until = watchUntil(now);
-
-  const result = await Invoice.updateOne(
-    { invoice_id: invoiceId, crypto: invoice.crypto, status: currentStatus },
-    { $set: changes, ...(newStatus !== currentStatus && logStatusChange(currentStatus, newStatus, now)) },
-  ).exec();
-  if (result.matchedCount === 1 && newStatus !== currentStatus) {
+  const moved = await moveInvoice({
+    invoiceId,
+    from: currentStatus,
+    to: newStatus,
+    at: now,
+    where: { crypto: invoice.crypto },
+    set: {
+      payments,
+      paid_amount: receivedAmount.toString(),
+      "tx.in": payments[0]?.txid ?? "",
+      ...(outcome && { outcome }),
+    },
+  });
+  if (moved !== undefined && newStatus !== currentStatus) {
     console.log("Invoice status changed:", invoiceId, newStatus);
   }
 }
@@ -372,19 +365,19 @@ async function requestPayout(
     checkpoint,
     saveCheckpoint: async (next) => {
       const fields = checkpointFields(next, isSwap);
-      const result = claimed
-        ? await Invoice.updateOne(
+      const saved = claimed
+        ? (await Invoice.updateOne(
             { invoice_id: invoice.invoice_id, status: "processing", "tx.raw": currentState },
             { $set: fields },
-          ).exec()
-        : await Invoice.updateOne(
-            { invoice_id: invoice.invoice_id, status: "confirmed" },
-            {
-              $set: { ...fields, status: "processing", "timestamps.processing": ports.now() },
-              ...logStatusChange("confirmed", "processing", ports.now()),
-            },
-          ).exec();
-      if (result.matchedCount !== 1) {
+          ).exec()).matchedCount === 1
+        : (await moveInvoice({
+            invoiceId: invoice.invoice_id,
+            from: "confirmed",
+            to: "processing",
+            at: ports.now(),
+            set: fields,
+          })) !== undefined;
+      if (!saved) {
         console.warn("Another run saved this payout first:", invoice.invoice_id);
         return false;
       }
@@ -442,20 +435,18 @@ async function startSwap(invoice: PayoutInvoice, adapter: ChainAdapter, ports: W
       minimumAmount: acceptedPaymentAmount(invoice),
     },
     save: async (next, quote) => {
-      const result = await Invoice.updateOne(
-        { invoice_id: invoice.invoice_id, status: "confirmed" },
-        {
-          $set: {
-            ...checkpointFields(next, true),
-            ...swapRecordFields("swap.", quote, receiveAsset, recipient),
-            status: "processing",
-            "timestamps.processing": ports.now(),
-          },
-          $inc: { "swap.version": 1 },
-          ...logStatusChange("confirmed", "processing", ports.now()),
+      const moved = await moveInvoice({
+        invoiceId: invoice.invoice_id,
+        from: "confirmed",
+        to: "processing",
+        at: ports.now(),
+        set: {
+          ...checkpointFields(next, true),
+          ...swapRecordFields("swap.", quote, receiveAsset, recipient),
         },
-      ).exec();
-      if (result.matchedCount !== 1) {
+        inc: { "swap.version": 1 },
+      });
+      if (moved === undefined) {
         console.warn("Another run saved this swap payout first:", invoice.invoice_id);
         return false;
       }
@@ -526,17 +517,11 @@ async function recordPayoutResult(
       if (isAssetId(invoice.crypto) && ports.chains[invoice.crypto]?.afterPayout !== undefined) {
         changes.after_payout_pending = true;
       }
-      if (isSwap) {
-        // The coins reached the swap; its delivery completes the invoice.
-        changes.status = "processing";
-      } else {
-        changes.received_amount = destinationAmount(result.transfers).toString();
-        changes.status = "completed";
-        changes["timestamps.completed"] = now;
-        changes.watch_until = watchUntil(now);
-      }
+      if (!isSwap) changes.received_amount = destinationAmount(result.transfers).toString();
       if (invoice.outcome === "too_small_to_forward") changes.outcome = "";
-      const updated = await updatePayingOut(invoice, changes, now);
+      // The coins reached the swap; its delivery completes the invoice.
+      const to = isSwap ? "processing" : "completed";
+      const updated = await updatePayingOut(invoice, to, changes, now);
       if (updated) {
         console.log(isSwap ? "Payout reached the swap:" : "Payout completed:", invoiceId);
         if (result.note) console.warn("Payout note needs review:", invoiceId);
@@ -549,9 +534,8 @@ async function recordPayoutResult(
     case "failed": {
       const updated = await updatePayingOut(
         invoice,
+        "failed",
         {
-          status: "failed",
-          "timestamps.failed": now,
           review_reason: result.message,
           transfers: [
             ...storeTransfers(latestPlan, "failed"),
@@ -580,36 +564,34 @@ async function recordPayoutResult(
 async function closeTooSmall(invoice: PayoutInvoice, reason: string, now: number): Promise<void> {
   const until = watchUntil(now);
   const received = totalOf(invoice.payments ?? []);
-  const result = await Invoice.updateOne(
-    { invoice_id: invoice.invoice_id, status: "confirmed" },
-    {
-      $set: {
-        status: "failed",
-        "timestamps.failed": now,
-        outcome: "too_small_to_forward",
-        watch_until: until,
-        review_reason: `Too small to forward (${reason}): ${received} (smallest ${invoice.crypto} units) stays at deposit address ${invoice.address}. Until ${new Date(until).toISOString()} the watcher forwards it together with any money that arrives; after that, only a person with the deposit key can move it.`,
-      },
-      ...logStatusChange("confirmed", "failed", now),
+  const moved = await moveInvoice({
+    invoiceId: invoice.invoice_id,
+    from: "confirmed",
+    to: "failed",
+    at: now,
+    watchDeposit: true,
+    set: {
+      outcome: "too_small_to_forward",
+      review_reason: `Too small to forward (${reason}): ${received} (smallest ${invoice.crypto} units) stays at deposit address ${invoice.address}. Until ${new Date(until).toISOString()} the watcher forwards it together with any money that arrives; after that, only a person with the deposit key can move it.`,
     },
-  ).exec();
-  if (result.matchedCount === 1) console.warn("Too small to forward; invoice closed:", invoice.invoice_id);
+  });
+  if (moved !== undefined) console.warn("Too small to forward; invoice closed:", invoice.invoice_id);
 }
 
 /**
- * Applies `changes` to a paying-out invoice and logs its status change, if
- * any. The status read earlier may be stale (saving a checkpoint moves it to
- * processing), so each paying-out status is tried, the one read first.
+ * Applies `set` to a paying-out invoice and moves it to `to`. The status
+ * read earlier may be stale (saving a checkpoint moves it to processing), so
+ * each paying-out status is tried, the one read first.
  */
-async function updatePayingOut(invoice: PayoutInvoice, changes: Record<string, unknown>, now: number): Promise<boolean> {
-  const to = changes.status;
-  const tries = invoice.status === "processing" ? (["processing", "confirmed"] as const) : (["confirmed", "processing"] as const);
-  for (const from of tries) {
-    const logged = typeof to === "string" && to !== from ? logStatusChange(from, to, now) : {};
-    const result = await Invoice.updateOne({ invoice_id: invoice.invoice_id, status: from }, { $set: changes, ...logged }).exec();
-    if (result.matchedCount === 1) return true;
-  }
-  return false;
+async function updatePayingOut(
+  invoice: PayoutInvoice,
+  to: "processing" | "completed" | "failed",
+  set: Record<string, unknown>,
+  now: number,
+): Promise<boolean> {
+  const from = invoice.status === "processing" ? (["processing", "confirmed"] as const) : (["confirmed", "processing"] as const);
+  const moved = await moveInvoice({ invoiceId: invoice.invoice_id, from, to, at: now, watchDeposit: false, set });
+  return moved !== undefined;
 }
 
 // ---------- Following a swap ----------
@@ -641,13 +623,6 @@ async function followSwap(invoiceId: string, ports: WatcherPorts): Promise<void>
   if (reply === undefined) return;
 
   const now = ports.now();
-  const filter = {
-    invoice_id: invoiceId,
-    status: "processing" as const,
-    "swap.deposit_address": depositAddress,
-    "swap.status": swap.status ?? "",
-  };
-  const bump = reply.status !== swap.status ? { $inc: { "swap.version": 1 } } : {};
   const coin = invoice.crypto.toUpperCase();
   const refundTo = refundToOf(swap.quote_response) ?? invoice.address;
   const reason = reply.refundReason ?? "no reason given";
@@ -655,6 +630,7 @@ async function followSwap(invoiceId: string, ports: WatcherPorts): Promise<void>
   const processingAt = invoice.timestamps?.processing;
   const stuck = processingAt != null && now - processingAt >= STUCK_PAYOUT_MS;
   let set: Record<string, unknown>;
+  let closes: "completed" | "failed" | undefined;
 
   switch (reply.status) {
     case "SUCCESS": {
@@ -689,12 +665,10 @@ async function followSwap(invoiceId: string, ports: WatcherPorts): Promise<void>
         "swap.amount_delivered": delivery.amount.toString(),
         "swap.destination_txids": delivery.txids,
         "swap.amount_refunded": (reply.refundedAmount ?? 0n).toString(),
-        status: "completed",
         received_amount: delivery.amount.toString(),
-        "timestamps.completed": now,
-        watch_until: watchUntil(now),
         review_reason: note(short),
       };
+      closes = "completed";
       if (invoice.outcome === "too_small_to_forward") set.outcome = "";
       break;
     }
@@ -706,25 +680,21 @@ async function followSwap(invoiceId: string, ports: WatcherPorts): Promise<void>
         "swap.status": reply.status,
         "swap.amount_refunded": (reply.refundedAmount ?? 0n).toString(),
         "swap.refund_reason": reply.refundReason ?? "",
-        status: "failed",
-        "timestamps.failed": now,
-        watch_until: watchUntil(now),
         review_reason: note(
           refundTo === invoice.address
             ? `Swap refunded: the provider sent ${reply.refundedAmount ?? "the"} ${coin} back to deposit address ${refundTo}. Refund routing forwards it (refund address, payout address, a swap to the receive coin, else held). Provider says: ${reason}`
             : `Swap refunded: the provider sent the ${coin} back to ${refundTo}, not to the deposit address (a swap saved before ticket 15). Pay the merchant by hand from there. Provider says: ${reason}`,
         ),
       };
+      closes = "failed";
       break;
 
     case "FAILED":
       set = {
         "swap.status": reply.status,
-        status: "failed",
-        "timestamps.failed": now,
-        watch_until: watchUntil(now),
         review_reason: note(`Swap failed: ask the swap provider about deposit address ${depositAddress}. Refunds go to ${refundTo}; money that comes back to the deposit within 7 days is routed. Provider says: ${reason}`),
       };
+      closes = "failed";
       break;
 
     case "INCOMPLETE_DEPOSIT":
@@ -738,12 +708,17 @@ async function followSwap(invoiceId: string, ports: WatcherPorts): Promise<void>
       }
   }
 
-  const result = await Invoice.updateOne(filter, {
-    $set: set,
-    ...bump,
-    ...(typeof set.status === "string" && logStatusChange("processing", set.status, now)),
-  }).exec();
-  if (result.modifiedCount > 0 && set.status !== undefined) {
+  const moved = await moveInvoice({
+    invoiceId,
+    from: "processing",
+    to: closes ?? "processing",
+    at: now,
+    watchDeposit: true,
+    where: { "swap.deposit_address": depositAddress, "swap.status": swap.status ?? "" },
+    set,
+    ...(reply.status !== swap.status && { inc: { "swap.version": 1 } }),
+  });
+  if (moved !== undefined && closes !== undefined) {
     console.log("Swap finished:", invoiceId, reply.status);
   }
 }

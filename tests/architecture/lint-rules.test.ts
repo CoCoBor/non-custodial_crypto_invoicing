@@ -18,7 +18,7 @@ interface Diagnostic {
 interface RuleCase {
   rule: string;
   bad: Array<{ file: string; code: string }>;
-  good: Array<{ file: string; code: string }>;
+  good: Array<{ file: string; code: string; exactPath?: boolean }>;
 }
 
 const cases: RuleCase[] = [
@@ -68,6 +68,47 @@ const cases: RuleCase[] = [
       { file: "tests/chains/example.test.ts", code: `import { payoutSplit } from "../../src/money/payout-split.js";\nexport { payoutSplit };\n` },
     ],
   },
+  {
+    rule: "architecture/invoice-status-via-module",
+    bad: [
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $set: { status: "completed" } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $set: { review_reason: "", "timestamps.failed": now } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $set: { watch_until: until } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $push: { status_log: { from: "a", to: "b", at: 1 } } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $set: { [\`timestamps.\${to}\`]: now } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $set: { timestamps: { completed: now } } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $unset: { watch_until: "" } });\n` },
+      { file: "src/routes/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $set: { ...fields, status: "processing" } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateMany({}, [{ $set: { status: "expired" } }]);\n` },
+      { file: "src/invoice/example.ts", code: `const changes: Record<string, unknown> = {};\nchanges.status = "completed";\nexport { changes };\n` },
+      { file: "src/invoice/example.ts", code: `const changes: Record<string, unknown> = {};\nchanges["timestamps.completed"] = 1;\nexport { changes };\n` },
+      { file: "src/invoice/example.ts", code: `const changes: Record<string, unknown> = {};\nchanges[\`timestamps.\${to}\`] = 1;\nexport { changes };\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.create({ invoice_id: id, status: "waiting" });\n` },
+      { file: "src/scripts/example.ts", code: `const invoice = new Invoice({ invoice_id: id, status_log: [] });\nexport { invoice };\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.insertMany([{ invoice_id: id, watch_until: null }]);\n` },
+      { file: "src/invoice/example.ts", code: `const update = { $set: { status: "completed" } };\nawait Invoice.updateOne({ invoice_id: id }, update).exec();\n` },
+      { file: "src/invoice/example.ts", code: `const set = { review_reason: "", "timestamps.failed": now };\nexport { set };\n` },
+      { file: "src/invoice/example.ts", code: `const set = { status: "completed", watch_until: watchUntil(now) };\nexport { set };\n` },
+      { file: "src/invoice/example.ts", code: `await updatePayingOut(invoice, { status: "failed", status_log: [] }, now);\n` },
+    ],
+    good: [
+      { file: "src/invoice/example.ts", code: `export const stopped = (message: string) => ({ status: "failed", message, transfers: [] });\n` },
+      { file: "src/chains/example.ts", code: `export function failed(message: string) {\n  return { status: "failed" as const, message, transfers: [] };\n}\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id, status: "confirmed" }, { $set: { swap_quoted_at: now } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.find({ status: { $in: ["expired"] }, watch_until: { $ne: null }, transfers: { $elemMatch: { status: "confirmed" } } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.countDocuments({ "timestamps.completed": { $gte: since }, status_log: { $size: 0 } });\n` },
+      { file: "src/routes/example.ts", code: `export const view = (invoice: { status: string; timestamps: object }) => ({ status: invoice.status, timestamps: invoice.timestamps });\n` },
+      { file: "src/invoice/example.ts", code: `const { status, watch_until, status_log, "timestamps.completed": done } = invoice;\nexport { status, watch_until, status_log, done };\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $set: { "timestamps.chosen": now, "swap.status": "SUCCESS" } });\n` },
+      { file: "src/webhooks/example.ts", code: `await Invoice.updateOne({ invoice_id: id }, { $set: { notified_status: "x", notified_status_log: 2 } });\n` },
+      { file: "src/invoice/example.ts", code: `await Invoice.create({ invoice_id: id, ...newInvoiceStatus(now) });\n` },
+      { file: "src/webhooks/example.ts", code: `await WebhookEvent.updateOne({ eventId }, { $setOnInsert: { eventId, status: "completed" } }, { upsert: true }).exec();\n` },
+      { file: "src/sessions/example.ts", code: `await Session.updateOne({ id }, { $set: { status: "active" } });\nconst reply = { status: 200 };\nexport { reply };\n` },
+      { file: "src/invoice/invoice-status.ts", exactPath: true, code: `const $set: Record<string, unknown> = {};\n$set.status = "completed";\nawait Invoice.updateOne({}, { $set: { status: "x" }, $push: { status_log: {} } });\n` },
+      { file: "src/database/example.ts", code: `await Invoice.create({ invoice_id: id, status: "waiting", status_log: [] });\n` },
+      { file: "tests/invoice/example.test.ts", code: `await db.collection("invoices").updateOne({}, { $set: { status: "completed", watch_until: null } });\n` },
+    ],
+  },
 ];
 
 interface Snippet {
@@ -75,13 +116,15 @@ interface Snippet {
   expectBad: boolean;
   file: string;
   code: string;
+  exactPath?: boolean;
   lintedAs: string;
 }
 
-const snippets: Snippet[] = cases.flatMap(({ rule, bad, good }) => [
+const snippets: Snippet[] = cases.flatMap(({ rule, bad, good }): Omit<Snippet, "lintedAs">[] => [
   ...bad.map(({ file, code }) => ({ rule, expectBad: true, file, code })),
-  ...good.map(({ file, code }) => ({ rule, expectBad: false, file, code })),
+  ...good.map(({ file, code, exactPath }) => ({ rule, expectBad: false, file, code, exactPath })),
 ]).map((snippet, index) => {
+  if (snippet.exactPath) return { ...snippet, lintedAs: snippet.file };
   const extension = snippet.file.endsWith(".test.ts") ? ".test.ts" : ".ts";
   const lintedAs = path.join(path.dirname(snippet.file), `case-${index}${extension}`);
   return { ...snippet, lintedAs };

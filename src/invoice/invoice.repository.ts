@@ -2,8 +2,7 @@ import { randomUUID } from "crypto";
 import type { NewDeposit } from "../chains/adapter.js";
 import { Invoice } from "../database/invoices.model.js";
 import { lockedRateView, priceView, type LockedRate, type PriceUnit } from "./pricing.js";
-import { logStatusChange } from "./status-log.js";
-import { watchUntil } from "./watch-window.js";
+import { moveInvoice, newInvoiceStatus } from "./invoice-status.js";
 import cryptos from "../storage/cryptos.json" with { type: "json" };
 
 // How the backend controls the deposit: its sealed key, or (XMR) the
@@ -37,7 +36,6 @@ export async function createInvoice(input: {
   const result = await Invoice.create({
     invoice_id: invoiceId,
     user_id: input.userId,
-    status: "waiting",
     currency: input.priceUnit,
     crypto: input.crypto,
     amount: input.paymentUnits.toString(),
@@ -56,8 +54,7 @@ export async function createInvoice(input: {
     fee_paid_by_payer: input.feePaidByPayer,
     fee_rate: input.feeRate,
     return_url: input.returnUrl ?? "",
-    timestamps: { created: now, waiting: now },
-    status_log: [{ from: "", to: "waiting", at: now }],
+    ...newInvoiceStatus(now),
   });
 
   const {
@@ -122,7 +119,6 @@ export async function createMerchantListInvoice(input: {
   const result = await Invoice.create({
     invoice_id: invoiceId,
     user_id: input.userId,
-    status: "waiting",
     mode: swap ? "swap" : "merchant_list",
     ...(swap && { to_crypto: swap.receiveCrypto, to_address: swap.receiveAddress, swap_max_loss_bps: swap.maxLossBps }),
     fee_rate: input.feeRate,
@@ -137,8 +133,7 @@ export async function createMerchantListInvoice(input: {
     fee_paid_by_payer: input.feePaidByPayer,
     link: `/pay/${invoiceId}`,
     return_url: input.returnUrl ?? "",
-    timestamps: { created: now, waiting: now },
-    status_log: [{ from: "", to: "waiting", at: now }],
+    ...newInvoiceStatus(now),
   });
 
   return {
@@ -205,12 +200,12 @@ export async function recordChosenCoin(input: {
  * a coin was picked meanwhile.
  */
 export async function cancelUnpaidInvoice(invoiceId: string, address: string, now: number): Promise<boolean> {
-  const result = await Invoice.updateOne(
-    { invoice_id: invoiceId, status: "waiting", paid_amount: "0", address },
-    {
-      $set: { status: "cancelled", "timestamps.cancelled": now, watch_until: watchUntil(now) },
-      ...logStatusChange("waiting", "cancelled", now),
-    },
-  ).exec();
-  return result.modifiedCount === 1;
+  const moved = await moveInvoice({
+    invoiceId,
+    from: "waiting",
+    to: "cancelled",
+    at: now,
+    where: { paid_amount: "0", address },
+  });
+  return moved !== undefined;
 }

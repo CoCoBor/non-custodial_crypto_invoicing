@@ -49,6 +49,117 @@ function forbidImports({ modules = [], folders = [], files = [], message }) {
   };
 }
 
+const UPDATE_OPERATORS = new Set([
+  "$set",
+  "$setOnInsert",
+  "$unset",
+  "$push",
+  "$addToSet",
+  "$pull",
+  "$pullAll",
+  "$pop",
+  "$inc",
+  "$mul",
+  "$min",
+  "$max",
+  "$rename",
+  "$currentDate",
+]);
+const NOT_STATUS_TIMES = new Set(["timestamps.created", "timestamps.chosen"]);
+const INVOICE_WRITES = new Set(["create", "insertMany"]);
+
+function staticName(node, computed) {
+  if (!computed && node.type === "Identifier") return node.name;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral") {
+    const head = node.quasis[0]?.value.cooked ?? "";
+    return node.expressions.length === 0 ? head : `${head}\${…}`;
+  }
+  return undefined;
+}
+
+function isStatusField(name) {
+  if (name === undefined) return false;
+  if (name === "status" || name === "status_log" || name === "watch_until" || name === "timestamps") return true;
+  return name.startsWith("timestamps.") && !NOT_STATUS_TIMES.has(name);
+}
+
+function invoiceStatusViaModule({ allowedFiles, allowedFolders, message }) {
+  return {
+    meta: {
+      type: "problem",
+      schema: [],
+      messages: { forbidden: `"{{ field }}" is an invoice status field. ${message}` },
+    },
+    create(context) {
+      const file = path.resolve(context.physicalFilename).replace(/\.[cm]?[jt]s$/, "");
+      const allowed =
+        allowedFiles.some((allowedFile) => path.resolve(repoRoot, allowedFile) === file) ||
+        allowedFolders.some((folder) => file.startsWith(path.resolve(repoRoot, folder) + path.sep));
+      if (allowed) return {};
+
+      function report(node, field) {
+        context.report({ node, messageId: "forbidden", data: { field } });
+      }
+
+      function isInvoice(node) {
+        return node?.type === "Identifier" && node.name === "Invoice";
+      }
+
+      function isUpdateDocument(object) {
+        const owner = object.parent;
+        return owner?.type === "Property" && owner.value === object && UPDATE_OPERATORS.has(staticName(owner.key, owner.computed));
+      }
+
+      function sentToAnotherModel(node) {
+        for (let child = node, parent = node.parent; parent; child = parent, parent = parent.parent) {
+          if (parent.type !== "CallExpression" || !parent.arguments.includes(child)) continue;
+          const callee = parent.callee;
+          return callee.type === "MemberExpression" && callee.object.type === "Identifier" && !isInvoice(callee.object);
+        }
+        return false;
+      }
+
+      function isNewInvoice(object) {
+        const owner = object.parent?.type === "ArrayExpression" ? object.parent.parent : object.parent;
+        if (owner?.type === "NewExpression") return isInvoice(owner.callee);
+        if (owner?.type !== "CallExpression" || owner.callee.type !== "MemberExpression") return false;
+        return isInvoice(owner.callee.object) && INVOICE_WRITES.has(staticName(owner.callee.property, owner.callee.computed));
+      }
+
+      function isCondition(value) {
+        return (
+          value.type === "ObjectExpression" &&
+          value.properties.length > 0 &&
+          value.properties.every((p) => p.type === "Property" && staticName(p.key, p.computed)?.startsWith("$"))
+        );
+      }
+
+      return {
+        Property(node) {
+          const field = staticName(node.key, node.computed);
+          if (!isStatusField(field)) return;
+          const object = node.parent;
+          if (object?.type !== "ObjectExpression") return;
+          if (isUpdateDocument(object)) {
+            if (!sentToAnotherModel(object)) report(node.key, field);
+          } else if (isNewInvoice(object)) {
+            report(node.key, field);
+          } else if (field !== "status" && field !== "timestamps" && !isCondition(node.value)) {
+            report(node.key, field);
+          }
+        },
+        AssignmentExpression(node) {
+          const target = node.left;
+          if (target.type !== "MemberExpression") return;
+          const field = staticName(target.property, target.computed);
+          if (isStatusField(field)) report(target.property, field);
+        },
+      };
+    },
+  };
+}
+
 export default {
   meta: { name: "architecture" },
   rules: {
@@ -63,6 +174,12 @@ export default {
     "adapters-not-import-payout-split": forbidImports({
       files: ["src/money/payout-split"],
       message: "Chain adapters get the fee split ready-made: use `request.split(received, networkCost)` from the PayoutRequest. Only core code builds it, with payoutSplit.",
+    }),
+    "invoice-status-via-module": invoiceStatusViaModule({
+      allowedFiles: ["src/invoice/invoice-status"],
+      allowedFolders: ["src/database"],
+      message:
+        "Change an invoice's status only with moveInvoice or moveInvoices from src/invoice/invoice-status.ts (newInvoiceStatus for a new invoice): it writes the status, its time, its log entry and the watch window in one update. Pass the other fields as `set`.",
     }),
   },
 };

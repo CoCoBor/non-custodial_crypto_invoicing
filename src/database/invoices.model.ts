@@ -10,7 +10,7 @@ const encryptedKeySchema = new Schema(
   { _id: false },
 );
 
-const INVOICE_STATUSES = [
+export const INVOICE_STATUSES = [
   "waiting",
   "underpaid",
   "confirming",
