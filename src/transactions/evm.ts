@@ -7,6 +7,7 @@ import type { EvmRpc } from "../chains/evm-rpc.js";
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
 import { openSecret, type SealedSecret, type SecretPurpose } from "../security/secret-envelope.js";
+import { evmSavedTxFate, hexQuantity, quantity, type Receipt, txHash } from "./evm-saved-tx.js";
 
 // Payouts from an EVM deposit (Ethereum, BNB Smart Chain), in the native
 // coin or in an ERC-20/BEP-20 token. Legacy (type 0) transactions with an
@@ -83,15 +84,7 @@ const TRANSFER_TOPIC = id("Transfer(address,address,uint256)");
 const TRANSFER_SELECTOR = id("transfer(address,uint256)").slice(0, 10);
 const BALANCE_OF_SELECTOR = id("balanceOf(address)").slice(0, 10);
 
-const hexQuantity = z.string().regex(/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/);
-const txHash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
-
 // ---------- JSON-RPC reads ----------
-
-async function quantity(rpc: EvmRpc, method: string, params: unknown[]): Promise<bigint | undefined> {
-  const parsed = hexQuantity.safeParse(await rpc.call(method, params));
-  return parsed.success ? BigInt(parsed.data) : undefined;
-}
 
 /** The latest block's base fee; `baseFee` undefined: the chain has none. undefined: the lookup failed. */
 async function latestBaseFee(rpc: EvmRpc): Promise<{ baseFee: bigint | undefined } | undefined> {
@@ -134,80 +127,6 @@ async function codeAt(rpc: EvmRpc, address: string): Promise<string | undefined>
     .regex(/^0x(?:[0-9a-fA-F]{2})*$/)
     .safeParse(await rpc.call("eth_getCode", [address, "latest"]));
   return parsed.success ? parsed.data : undefined;
-}
-
-const receiptSchema = z.object({
-  transactionHash: txHash,
-  status: z.enum(["0x0", "0x1"]),
-  logs: z.array(
-    z.object({
-      address: z.string(),
-      topics: z.array(z.string()),
-      data: z.string(),
-      removed: z.boolean().optional(),
-    }),
-  ),
-});
-type Receipt = z.infer<typeof receiptSchema>;
-
-/** null: the node knows no receipt (not mined, or unknown). undefined: the lookup failed. */
-async function receiptOf(rpc: EvmRpc, txid: string): Promise<Receipt | null | undefined> {
-  const reply = await rpc.call("eth_getTransactionReceipt", [txid]);
-  if (reply === null) return null;
-  const parsed = receiptSchema.safeParse(reply);
-  if (!parsed.success || parsed.data.transactionHash.toLowerCase() !== txid) return undefined;
-  return parsed.data;
-}
-
-/** undefined: the lookup failed. */
-async function transactionKnown(rpc: EvmRpc, txid: string): Promise<boolean | undefined> {
-  const reply = await rpc.call("eth_getTransactionByHash", [txid]);
-  if (reply === null) return false;
-  const parsed = z.object({ hash: txHash }).safeParse(reply);
-  if (!parsed.success || parsed.data.hash.toLowerCase() !== txid) return undefined;
-  return true;
-}
-
-type SavedTxFate =
-  | { fate: "mined"; receipt: Receipt }
-  | { fate: "can_land" }
-  | { fate: "wait"; reason: string }
-  | { fate: "lost" };
-
-/**
- * What became of a saved transaction from `sender`. "lost" needs proof: its
- * nonce was already used `lostAfterBlocks` blocks ago and, read after that,
- * the node knows neither its receipt nor the transaction. A nonce used more
- * recently may be our own transaction whose receipt the node can't serve yet
- * (a load-balanced provider's node behind the one that answered the nonce;
- * anvil under load).
- */
-async function savedTxFate(rpc: EvmRpc, chain: EvmChain, tx: SignedTx, sender: string): Promise<SavedTxFate> {
-  const wait = (reason: string): SavedTxFate => ({ fate: "wait", reason });
-  const receipt = await receiptOf(rpc, tx.txid);
-  if (receipt === undefined) return wait(`${chain.label} receipt lookup failed`);
-  if (receipt !== null) return { fate: "mined", receipt };
-
-  const latest = await nonceOf(rpc, sender, "latest");
-  if (latest === undefined) return wait(`${chain.label} nonce of ${sender} unavailable`);
-  // A saved transfer can land only while its nonce is unused.
-  if (BigInt(tx.nonce) >= latest) return { fate: "can_land" };
-
-  const head = await quantity(rpc, "eth_blockNumber", []);
-  if (head === undefined) return wait(`${chain.label} block number unavailable`);
-  const recent = wait(`nonce ${tx.nonce} of ${sender} was used in the last ${chain.lostAfterBlocks} blocks; waiting for the receipt of ${tx.txid}`);
-  if (head < chain.lostAfterBlocks) return recent;
-  const usedLongAgo = await quantity(rpc, "eth_getTransactionCount", [sender, "0x" + (head - chain.lostAfterBlocks).toString(16)]);
-  if (usedLongAgo === undefined) return wait(`${chain.label} nonce of ${sender} at an older block unavailable`);
-  if (BigInt(tx.nonce) >= usedLongAgo) return recent;
-
-  const again = await receiptOf(rpc, tx.txid);
-  if (again === undefined) return wait(`${chain.label} receipt lookup failed`);
-  if (again !== null) return { fate: "mined", receipt: again };
-  const known = await transactionKnown(rpc, tx.txid);
-  if (known === undefined) return wait(`${chain.label} transaction lookup failed`);
-  if (known) return wait(`${tx.txid} is known to the node but has no receipt yet`);
-  return { fate: "lost" };
 }
 
 async function broadcast(rpc: EvmRpc, chain: EvmChain, signed: SignedTx): Promise<void> {
@@ -387,7 +306,7 @@ async function followDepositTransfers(
   let waiting: string | undefined;
 
   for (const tx of txs) {
-    const found = await savedTxFate(rpc, chain, tx, depositAddress);
+    const found = await evmSavedTxFate(rpc, chain, tx, depositAddress);
     if (found.fate === "wait") {
       waiting ??= found.reason;
       continue;
@@ -403,8 +322,8 @@ async function followDepositTransfers(
         transfers: moved,
       };
     }
-    const { receipt } = found;
-    if (found.receipt.status === "0x0") {
+    const receipt = found.seen;
+    if (receipt.status === "0x0") {
       if (tx.kind === "platform_fee") {
         notes.push(`Platform transfer ${tx.txid} reverted: its gas was paid, but nothing moved. The platform's ${tx.amount} is still at deposit address ${depositAddress}; send it by hand.`);
         continue;
@@ -459,10 +378,10 @@ async function sweepOutcome(
   gasPrice: bigint,
 ): Promise<{ transfer?: Transfer } | { pending: string }> {
   const { chain, rpc } = deps;
-  const found = await savedTxFate(rpc, chain, tx, depositAddress);
+  const found = await evmSavedTxFate(rpc, chain, tx, depositAddress);
   if (found.fate === "wait") return { pending: found.reason };
   if (found.fate === "lost") return {};
-  if (found.fate === "mined") return found.receipt.status === "0x1" ? { transfer: asTransfer(tx) } : {};
+  if (found.fate === "landed") return found.seen.status === "0x1" ? { transfer: asTransfer(tx) } : {};
   const balance = await nativeBalance(rpc, depositAddress);
   if (balance === undefined) return { pending: `${chain.label} deposit balance unavailable` };
   if (balance < BigInt(tx.amount) + gasPrice * TRANSFER_GAS) {
@@ -794,7 +713,7 @@ async function followTokenPayout(
   if (current.phase === "top_up") {
     const topUp = current.topUp;
     if (topUp === undefined) return unreadable(chain, depositAddress);
-    const found = await savedTxFate(rpc, chain, topUp, current.gasWallet);
+    const found = await evmSavedTxFate(rpc, chain, topUp, current.gasWallet);
     if (found.fate === "wait") return { status: "pending", reason: found.reason };
     if (found.fate === "can_land") {
       await broadcast(rpc, chain, topUp);
@@ -826,7 +745,7 @@ async function followTokenPayout(
       return { status: "pending", reason: "gas top-up rebuilt and broadcast" };
     }
 
-    if (found.receipt.status === "0x0") {
+    if (found.seen.status === "0x0") {
       // A value transfer to an address with no code can't revert.
       return {
         status: "failed",

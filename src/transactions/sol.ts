@@ -34,6 +34,7 @@ import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
 import { openSecret, type SealedSecret } from "../security/secret-envelope.js";
 import type { PricePort } from "./evm.js";
+import { solSavedTxFate } from "./sol-saved-tx.js";
 
 // Payouts from a Solana deposit, in SOL or in an SPL token (USDT, USDC).
 // @solana/kit only builds and signs; every network call goes through the
@@ -217,39 +218,6 @@ async function latestBlockhash(rpc: SolanaRpc) {
     .object({ value: z.object({ blockhash: base58Address, lastValidBlockHeight: u64Number }) })
     .safeParse(await rpc.call("getLatestBlockhash", [{ commitment: "confirmed" }]));
   return parsed.success ? parsed.data.value : undefined;
-}
-
-async function finalizedBlockHeight(rpc: SolanaRpc): Promise<bigint | undefined> {
-  const parsed = u64Number.safeParse(await rpc.call("getBlockHeight", [{ commitment: "finalized" }]));
-  return parsed.success ? BigInt(parsed.data) : undefined;
-}
-
-/**
- * undefined: the lookup failed. null: not found (not landed yet, or expired).
- * err set: it landed and failed: the fee was paid, nothing else happened.
- */
-async function signatureStatus(rpc: SolanaRpc, signature: string) {
-  const parsed = z
-    .object({
-      value: z.tuple([
-        z
-          .object({
-            err: z.unknown(),
-            confirmationStatus: z.enum(["processed", "confirmed", "finalized"]).nullable(),
-          })
-          .nullable(),
-      ]),
-    })
-    .safeParse(
-      await rpc.call("getSignatureStatuses", [
-        [signature],
-        // Also look past the recent cache, so an old transaction is found, not "null".
-        { searchTransactionHistory: true },
-      ]),
-    );
-  if (!parsed.success) return undefined;
-  const status = parsed.data.value[0];
-  return status === null ? null : { err: status.err ?? null, finalized: status.confirmationStatus === "finalized" };
 }
 
 async function broadcast(rpc: SolanaRpc, state: SavedTx): Promise<void> {
@@ -439,39 +407,23 @@ async function follow(
   lostMarginBlocks: bigint,
 ): Promise<PayoutResult> {
   const { depositAddress } = request;
-  // Read the finalized height BEFORE the status: if it is already past
-  // lastValidBlockHeight and the status still finds nothing, it never landed.
-  const height = await finalizedBlockHeight(rpc);
-  if (height === undefined) return { status: "pending", reason: "SOL block height unavailable" };
-  let status = await signatureStatus(rpc, state.signature);
-  if (status === undefined) return { status: "pending", reason: "SOL signature status unavailable" };
-
-  const lastValid = BigInt(state.lastValidBlockHeight);
-  if (status === null && height > lastValid) {
-    // A provider's nodes can be at different heights: the one answering the
-    // status may not have the block holding it yet. Only a margin past the
-    // last valid height, and a second lookup, prove it never landed.
-    if (height <= lastValid + lostMarginBlocks) {
-      return { status: "pending", reason: `SOL payout ${state.signature} expired unseen; waiting ${lostMarginBlocks} blocks before rebuilding it` };
-    }
-    status = await signatureStatus(rpc, state.signature);
-    if (status === undefined) return { status: "pending", reason: "SOL signature status unavailable" };
+  const found = await solSavedTxFate(rpc, state, lostMarginBlocks);
+  if (found.fate === "wait") return { status: "pending", reason: found.reason };
+  if (found.fate === "lost") {
+    const rebuilt = await rebuild();
+    if (rebuilt.status !== "too_small") return rebuilt;
+    // The plan was saved before, so the watcher treats this payout as in flight.
+    return {
+      status: "pending",
+      reason: rebuilt.reason,
+      review: `Solana payout ${state.signature} expired without landing, and a new one is now too small to forward (${rebuilt.reason}). Nothing was sent: the funds are still at deposit address ${depositAddress}.`,
+    };
   }
-
-  if (status === null) {
-    if (height > lastValid) {
-      const rebuilt = await rebuild();
-      if (rebuilt.status !== "too_small") return rebuilt;
-      // The plan was saved before, so the watcher treats this payout as in flight.
-      return {
-        status: "pending",
-        reason: rebuilt.reason,
-        review: `Solana payout ${state.signature} expired without landing, and a new one is now too small to forward (${rebuilt.reason}). Nothing was sent: the funds are still at deposit address ${depositAddress}.`,
-      };
-    }
+  if (found.fate === "can_land") {
     await broadcast(rpc, state);
     return { status: "pending", reason: "sent; waiting for it to land" };
   }
+  const status = found.seen;
 
   if (status.err !== null) {
     const error = JSON.stringify(status.err).slice(0, 200);

@@ -17,7 +17,7 @@ interface Diagnostic {
 
 interface RuleCase {
   rule: string;
-  bad: Array<{ file: string; code: string }>;
+  bad: Array<{ file: string; code: string; exactPath?: boolean }>;
   good: Array<{ file: string; code: string; exactPath?: boolean }>;
 }
 
@@ -201,6 +201,24 @@ const cases: RuleCase[] = [
       { file: "src/example.ts", code: `import { estimatePayoutNetworkCost } from "./invoice/network-cost.js";\nexport { estimatePayoutNetworkCost };\n` },
     ],
   },
+  {
+    rule: "architecture/saved-tx-lookup-via-port",
+    bad: [
+      { file: "src/transactions/example.ts", code: `export const receipt = await rpc.call("eth_getTransactionReceipt", [txid]);\n` },
+      { file: "src/transactions/example.ts", code: `export const known = await rpc.call("eth_getTransactionByHash", [txid]);\n` },
+      { file: "src/chains/example.ts", code: `export const info = await api.post(solid ? "/walletsolidity/gettransactioninfobyid" : "/wallet/gettransactioninfobyid", { value: txid });\n` },
+      { file: "src/transactions/example.ts", code: `export const status = await rpc.call(\`getSignatureStatuses\`, [[signature], { searchTransactionHistory: true }]);\n` },
+      { file: "src/transactions/evm.ts", exactPath: true, code: `export const receipt = await rpc.call("eth_getTransactionReceipt", [txid]);\n` },
+    ],
+    good: [
+      { file: "src/transactions/evm-saved-tx.ts", exactPath: true, code: `export const receipt = await rpc.call("eth_getTransactionReceipt", [txid]);\nexport const known = await rpc.call("eth_getTransactionByHash", [txid]);\n` },
+      { file: "src/transactions/tron-saved-tx.ts", exactPath: true, code: `export const info = await api.post("/walletsolidity/gettransactioninfobyid", { value: txid });\n` },
+      { file: "src/transactions/sol-saved-tx.ts", exactPath: true, code: `export const status = await rpc.call("getSignatureStatuses", [[signature]]);\n` },
+      { file: "src/transactions/example.ts", code: `export const info = await api.post("/wallet/gettransactioninfobyid", { value: txid });\n` },
+      { file: "src/transactions/example.ts", code: `import { evmSavedTxFate } from "./evm-saved-tx.js";\nexport const found = await evmSavedTxFate(rpc, chain, tx, sender);\n` },
+      { file: "tests/chains/example.test.ts", code: `export const reply = method === "eth_getTransactionReceipt" ? null : undefined;\n` },
+    ],
+  },
 ];
 
 interface Snippet {
@@ -213,7 +231,7 @@ interface Snippet {
 }
 
 const snippets: Snippet[] = cases.flatMap(({ rule, bad, good }): Omit<Snippet, "lintedAs">[] => [
-  ...bad.map(({ file, code }) => ({ rule, expectBad: true, file, code })),
+  ...bad.map(({ file, code, exactPath }) => ({ rule, expectBad: true, file, code, exactPath })),
   ...good.map(({ file, code, exactPath }) => ({ rule, expectBad: false, file, code, exactPath })),
 ]).map((snippet, index) => {
   if (snippet.exactPath) return { ...snippet, lintedAs: snippet.file };

@@ -42,6 +42,14 @@
       "rules": { "architecture/routes-quote-via-coin-quote": "error" }
     },
     {
+      "files": ["src/**/*.ts"],
+      "rules": { "architecture/saved-tx-lookup-via-port": "error" }
+    },
+    {
+      "files": ["src/transactions/evm-saved-tx.ts", "src/transactions/tron-saved-tx.ts", "src/transactions/sol-saved-tx.ts"],
+      "rules": { "architecture/saved-tx-lookup-via-port": "off" }
+    },
+    {
       "files": ["src/invoice/deposit-payout.ts"],
       "rules": {
         "architecture/swap-status-via-deposit-payout": "off",
