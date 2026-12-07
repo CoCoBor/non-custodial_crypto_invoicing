@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+
+env_files=$(git diff --cached --name-only -z --diff-filter=ACMRT \
+  | tr '\0' '\n' \
+  | awk -F/ '($NF == ".env" || $NF ~ /^\.env\./) && $NF != ".env.example"')
+if [ -n "$env_files" ]; then
+  echo "pre-commit: refusing to commit env files (they may hold secrets):" >&2
+  echo "$env_files" | sed 's/^/  /' >&2
+  echo "Unstage them with: git restore --staged <file>" >&2
+  exit 1
+fi
+
+if [ ! -x tools/lint/node_modules/.bin/eslint ]; then
+  echo "pre-commit: ESLint is not installed. Run: npm run lint:install" >&2
+  exit 1
+fi
+
+echo "pre-commit: lint"
+npm run --silent lint
+
+echo "pre-commit: typecheck (src and tests)"
+npx --no-install tsc --noEmit -p tsconfig.test.json
+
+echo "pre-commit: typecheck (src)"
+npx --no-install tsc --noEmit

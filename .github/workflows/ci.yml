@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: start MongoDB
+        run: |
+          uname -r
+          cat /proc/version_signature || true
+          docker run -d --name merchant-test-mongo -p 127.0.0.1:27018:27017 mongo:8.0.38
+          deadline=$((SECONDS + 60))
+          until docker exec merchant-test-mongo mongosh --quiet --eval 'quit(db.runCommand({ ping: 1 }).ok ? 0 : 2)' >/dev/null 2>&1; do
+            if (( SECONDS >= deadline )); then
+              docker logs merchant-test-mongo
+              exit 1
+            fi
+            sleep 1
+          done
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            tools/lint/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint:install
+      - run: npm run lint
+      - run: npx --no-install tsc --noEmit -p tsconfig.test.json
+      - run: npx --no-install tsc --noEmit
+
+      - name: tests
+        run: |
+          # shellcheck disable=SC2012
+          ls tests/*/*.test.ts tests/*/*/*.test.ts | sort -u | MONGODB_URI=mongodb://127.0.0.1:27018 MONGODB_DATABASE=merchant_test xargs node --import tsx --import ./tests/setup/test-guard.ts --test --test-concurrency=1
