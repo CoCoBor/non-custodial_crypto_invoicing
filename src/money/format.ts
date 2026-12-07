@@ -20,12 +20,11 @@ export function formatSmallestUnit(
   }
 
   const padded = String(amount).padStart(decimal + 1, "0");
-  // padded.length - decimal is to avoid slice(0,-0)
   const decimalPosition = padded.length - decimal
   const wholePart = padded.slice(0, decimalPosition);
   const fractionalPart = padded
     .slice(decimalPosition)
-    .replace(/0+$/, ""); // "50000000" -> "5"
+    .replace(/0+$/, "");
 
   return fractionalPart.length > 0
     ? `${wholePart}.${fractionalPart}`

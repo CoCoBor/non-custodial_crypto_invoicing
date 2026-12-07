@@ -18,11 +18,11 @@ async function getBtcUtxos(api: BlockbookApi, address: string) {
   const parsed = z
     .array(
       z.object({
-        txid: z.string().regex(/^[0-9a-f]{64}$/), // 64 hex characters
+        txid: z.string().regex(/^[0-9a-f]{64}$/),
         vout: z.number().int().nonnegative(),
-        value: z.string().regex(/^[0-9]+$/), // digits only, so BigInt() can't throw
+        value: z.string().regex(/^[0-9]+$/),
         confirmations: z.number(),
-        coinbase: z.boolean().optional(), // Coinbase outputs can't be spent until they are 100 blocks deep.
+        coinbase: z.boolean().optional(),
       }),
     )
     .safeParse(res);
@@ -113,8 +113,6 @@ function estimateBtcTxSize(
   return btcTxSize(inputCount, scriptLengths);
 }
 
-// P2PKH inputs (every deposit address is P2PKH); each output is its script
-// plus 8 bytes of value and 1 of script length.
 function btcTxSize(inputCount: number, outputScriptLengths: number[]): number {
   return (
     10 +
@@ -127,15 +125,8 @@ function btcNetworkFee(txSize: number, networkFeeRate: bigint): bigint {
   return ceilDivide(BigInt(txSize) * networkFeeRate, 1000n);
 }
 
-// The widest standard output script (P2WSH, P2TR). A payout's outputs are not
-// all known in advance: a swap pays NEAR's deposit address.
 const WIDEST_OUTPUT_SCRIPT_LENGTH = 34;
 
-/**
- * Payer-pays estimate, in satoshi: a payout of one payment (one input) to
- * two of the widest outputs, at today's fee rate. undefined if the fee rate
- * is unavailable.
- */
 export async function estimateBtcPayoutNetworkCost(api: BlockbookApi): Promise<bigint | undefined> {
   const networkFeeRate = await getBtcNetworkFee(api);
   if (networkFeeRate === undefined) return undefined;
@@ -346,9 +337,6 @@ function findPermanentPayoutProblem(input: {
   return undefined;
 }
 
-// What a confirmed payout transaction sent, read back from its own bytes:
-// the first output is the destination, the second (if any) the platform fee
-// (see prepareBtcPayout).
 function sentByBtcTransaction(hex: string, destinationKind: Transfer["kind"]): Transfer[] {
   const tx = new bitcore.Transaction(hex);
   return tx.outputs.map((output, index) => ({
@@ -359,11 +347,6 @@ function sentByBtcTransaction(hex: string, destinationKind: Transfer["kind"]): T
   }));
 }
 
-/**
- * The BTC side of ChainAdapter.payout (src/chains/adapter.ts): pays
- * request.destination from the deposit, or follows the transaction saved in
- * request.checkpoint (its raw hex). Never touches the database.
- */
 export async function payOutBtc(
   request: PayoutRequest,
   deps: { platformAddress: string; api: BlockbookApi },
@@ -399,7 +382,6 @@ export async function payOutBtc(
     if (utxos === undefined) return pending("BTC UTXOs unavailable");
 
     const utxosAmount = utxos.reduce((sum, u) => sum + u.amount, 0n);
-    // The same minimum the watcher confirmed at, tolerance included.
     if (utxosAmount < request.minimumAmount) {
       return pending("spendable UTXOs are below the invoice amount");
     }
@@ -468,7 +450,6 @@ export async function payOutBtc(
   if (confirmations === undefined) {
     const sent = await broadcast(api, hex);
     if (sent) console.log("BTC payout broadcast:", depositAddress, sent);
-    // api.post() already logs the reason when it fails.
     return pending("broadcast; check its confirmations on the next round");
   }
 

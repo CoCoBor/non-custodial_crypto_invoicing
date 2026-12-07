@@ -1,7 +1,3 @@
-/**
- * A percentage with at most 2 decimals as basis points (2.5% = 250n), within
- * [min, max] percent; undefined if it is not one.
- */
 export function percentToBasisPoints(
   percent: number,
   min: number,

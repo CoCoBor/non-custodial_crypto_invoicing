@@ -3,22 +3,12 @@ import { z } from "zod";
 import { FIAT_CURRENCIES, isFiatCode, type FiatCode } from "../storage/currencies.js";
 import { expandNumber } from "./price.function.js";
 
-/**
- * How many units of a fiat currency one US dollar buys, as exact decimal
- * text, and when the provider last updated it (unix ms).
- */
 export type FxRate = { rate: string; at: number };
 
-/** USD → fiat rates from one provider, keyed by lowercase ISO code. */
 export type FxTable = { at: number; rates: Partial<Record<FiatCode, string>> };
 
-// Owner decision 2026-11-19: fetch every 48 hours. Both providers update once
-// a day, so a fetched rate can already be up to a day old by the provider's
-// time; 72 hours covers that.
 export const FX_REFRESH_MS = 48 * 60 * 60 * 1000;
 export const FX_MAX_AGE_MS = 72 * 60 * 60 * 1000;
-// Fetch again no later than this long before a rate would be refused, so
-// failed fetches get this long of retries first.
 const FX_REFRESH_MARGIN_MS = 6 * 60 * 60 * 1000;
 const FX_RETRY_MS = 5 * 60 * 1000;
 const FX_MAX_FUTURE_MS = 5 * 60 * 1000;
@@ -27,8 +17,7 @@ export function isFreshFxRate(rate: FxRate, now: number): boolean {
   return now - rate.at <= FX_MAX_AGE_MS && rate.at - now <= FX_MAX_FUTURE_MS;
 }
 
-// Rates are kept as the provider's own digits: JSON.parse would round them
-// through a float.
+// WHY: keep the provider's own digits: JSON.parse would round them through a float.
 function parseKeepingNumberText(text: string): unknown {
   return JSON.parse(text, (_key: string, value: unknown, context?: { source?: string }) => {
     if (typeof value !== "number") return value;
@@ -57,7 +46,6 @@ const exchangeRateApiSchema = z.object({
   conversion_rates: z.record(z.string(), z.unknown()),
 });
 
-/** ExchangeRate-API v6 `latest/USD` (https://www.exchangerate-api.com/docs/standard-requests). */
 export function parseExchangeRateApi(text: string): FxTable | undefined {
   try {
     const parsed = exchangeRateApiSchema.safeParse(parseKeepingNumberText(text));
@@ -76,10 +64,6 @@ const currencyApiSchema = z.object({
   usd: z.record(z.string(), z.unknown()),
 });
 
-/**
- * fawazahmed0 currency-api `v1/currencies/usd.json`. It carries only the
- * rates' date, so the rates count as published at that day's start (UTC).
- */
 export function parseCurrencyApi(text: string): FxTable | undefined {
   try {
     const parsed = currencyApiSchema.safeParse(parseKeepingNumberText(text));
@@ -99,14 +83,6 @@ export const CURRENCY_API_URLS = [
   "https://latest.currency-api.pages.dev/v1/currencies/usd.json",
 ] as const;
 
-/**
- * The USD → fiat port: ExchangeRate-API's keyed plan when a key is set, then
- * the keyless currency-api on jsDelivr, then its Cloudflare Pages mirror. A
- * source is fetched again 48 hours after a good fetch (sooner if its rates
- * would come within 6 hours of the 72-hour limit), and 5 minutes after a
- * failed one, which keeps its last good table; the first fresh rate wins.
- * undefined: no source has a fresh rate.
- */
 export function createUsdToFiat(options: {
   apiKey?: string;
   fetch?: typeof fetch;

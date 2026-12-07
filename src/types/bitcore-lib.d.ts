@@ -14,7 +14,6 @@ declare module "bitcore-lib" {
     ): Error | null;
   }
 
-  // Runtime accepts serialization-check options; the published types omit them.
   interface Transaction {
     serialize(options?: {
       disableDustOutputs?: boolean;

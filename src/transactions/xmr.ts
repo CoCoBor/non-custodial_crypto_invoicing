@@ -13,33 +13,19 @@ import { isValidMoneroAddress, moneroAddressKind } from "../chains/monero-addres
 import type { MoneroRpc, MoneroRpcAnswer } from "../chains/monero-rpc.js";
 import { ceilDivide } from "../money/format.js";
 
-// Monero: every invoice's deposit is a subaddress of ONE platform wallet,
-// run by our own monero-wallet-rpc (account 0). The wallet holds the keys,
-// so an invoice stores only the subaddress index. A payout spends only that
-// subaddress's outputs (subaddr_indices), the network fee comes off the
-// destination's output (subtract_fee_from_outputs), and the chain proves
-// what each receiver got (check_tx_key with the transaction's secret key).
-
 const ACCOUNT = 0;
 
-// Priority 1 ("unimportant") pays the daemon's lowest fee per byte, fees[0]
-// of get_fee_estimate; the estimate below uses the same one.
 const PRIORITY = 1;
 
-// A normal output unlocks 10 blocks after its block (CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE).
 const NORMAL_LOCK_BLOCKS = 10;
 
-// Wallet error codes (wallet_rpc_server_error_codes.h).
 const ERROR_ADDRESS_NOT_IN_WALLET = -2;
 const ERROR_TX_NOT_POSSIBLE = -16;
 const ERROR_NOT_ENOUGH_MONEY = -17;
 
 export type XmrDeps = {
-  /** The platform wallet. undefined: not configured; no deposits, payouts wait. */
   wallet: MoneroRpc | undefined;
-  /** A monerod, for the fee estimate only. */
   daemon: MoneroRpc | undefined;
-  /** Receives the platform fee. Standard address or subaddress. */
   platformAddress: string | undefined;
 };
 
@@ -59,8 +45,6 @@ function errorOf(answer: MoneroRpcAnswer | undefined) {
   return answer !== undefined && "error" in answer ? answer.error : undefined;
 }
 
-// ---------- Deposits ----------
-
 export async function newXmrDeposit(wallet: MoneroRpc | undefined): Promise<NewDeposit> {
   if (wallet === undefined) {
     throw new DepositUnavailableError("xmr", "the platform's monero-wallet-rpc is not configured (MONERO_WALLET_RPC_URL)");
@@ -75,14 +59,11 @@ export async function newXmrDeposit(wallet: MoneroRpc | undefined): Promise<NewD
   return { address: created.address, key: { kind: "subaddress", index: created.address_index } };
 }
 
-/** The account-0 subaddress index of `address` in the platform wallet; undefined if it isn't one, or on failure. */
 async function subaddressIndexOf(wallet: MoneroRpc, address: string): Promise<number | undefined> {
   const found = resultOf(await wallet.call("get_address_index", { address }), z.object({ index: subaddressIndex }));
   if (found === undefined || found.index.major !== ACCOUNT || found.index.minor < 1) return undefined;
   return found.index.minor;
 }
-
-// ---------- Payments ----------
 
 const transferEntry = z.object({
   txid: hex64,
@@ -94,10 +75,6 @@ const transferEntry = z.object({
   subaddr_index: subaddressIndex,
 });
 
-/**
- * Incoming payments to one deposit subaddress, from the wallet's own view:
- * mined ("in") and mempool ("pool") transfers. One entry per transaction.
- */
 export async function getXmrPayments(
   wallet: MoneroRpc | undefined,
   address: string,
@@ -108,7 +85,6 @@ export async function getXmrPayments(
 
   const listed = resultOf(
     await wallet.call("get_transfers", { in: true, pool: true, account_index: ACCOUNT, subaddr_indices: [index] }),
-    // Monero leaves out a list that is empty.
     z.object({ in: z.array(transferEntry).optional(), pool: z.array(transferEntry).optional() }),
   );
   if (listed === undefined) return undefined;
@@ -116,8 +92,7 @@ export async function getXmrPayments(
   const byTxid = new Map<string, ChainPayment>();
   const add = (entry: z.output<typeof transferEntry>, confirmations: number) => {
     if (entry.subaddr_index.major !== ACCOUNT || entry.subaddr_index.minor !== index) return;
-    // A time-locked output can't be spent until its unlock time: not money
-    // the payout can forward, so not a payment.
+    // WHY: a time-locked output can't be forwarded until it unlocks, so it does not count as paid.
     if (entry.unlock_time !== 0n) return;
     const seenAt = entry.timestamp > 0 ? entry.timestamp * 1000 : undefined;
     const known = byTxid.get(entry.txid);
@@ -133,29 +108,14 @@ export async function getXmrPayments(
   for (const entry of listed.in ?? []) add(entry, entry.confirmations ?? 0);
   const mined = new Set(byTxid.keys());
   for (const entry of listed.pool ?? []) {
-    // A pool transaction the node saw a double spend of may never be mined.
     if (mined.has(entry.txid) || entry.double_spend_seen) continue;
     add(entry, 0);
   }
   return [...byTxid.values()];
 }
 
-// ---------- Network cost ----------
-
-// Weight of a payout with one input and two destinations, at least one a
-// subaddress: the widest a payout of one payment gets. Measured on
-// monero-wallet-rpc v0.18.5.4 regtest (CLSAG, Bulletproofs+, view tags):
-// 1,562; two standard addresses 1,496; one destination (0% fee) 1,507. The
-// wallet's own estimate_tx_size_and_weight says 1,536, too low for a
-// subaddress. A hard fork that changes the transaction format changes it.
 const WIDEST_ONE_INPUT_PAYOUT_WEIGHT = 1_562n;
 
-/**
- * Payer-pays estimate, in piconero: a payout of one payment (one input) to
- * the widest two destinations, at the daemon's lowest fee per byte (the
- * priority the payout uses). "unsupported" without a daemon; undefined when
- * it fails.
- */
 export async function estimateXmrNetworkCost(deps: XmrDeps): Promise<bigint | "unsupported" | undefined> {
   if (deps.daemon === undefined) return "unsupported";
   const fees = resultOf(
@@ -166,12 +126,9 @@ export async function estimateXmrNetworkCost(deps: XmrDeps): Promise<bigint | "u
   return feeFor(WIDEST_ONE_INPUT_PAYOUT_WEIGHT, fees.fees[0]!, fees.quantization_mask);
 }
 
-/** What the wallet charges: weight × fee per byte, rounded up to the quantization mask. */
 function feeFor(weight: bigint, feePerByte: bigint, mask: bigint): bigint {
   return ceilDivide(weight * feePerByte, mask) * mask;
 }
-
-// ---------- Payout ----------
 
 const checkpointState = z.object({
   v: z.literal(1),
@@ -180,12 +137,6 @@ const checkpointState = z.object({
   metadata: z.string().regex(/^[0-9a-f]+$/),
 });
 
-/**
- * The XMR side of ChainAdapter.payout (src/chains/adapter.ts). Pays
- * request.destination (and the platform) from the deposit's subaddress, or
- * follows the transaction saved in request.checkpoint. Never touches the
- * database.
- */
 export async function payOutXmr(request: PayoutRequest, deps: XmrDeps): Promise<PayoutResult> {
   const { depositAddress, depositKey } = request;
   if (depositKey.kind !== "subaddress" || !Number.isSafeInteger(depositKey.index) || depositKey.index < 1) {
@@ -277,9 +228,6 @@ async function buildAndSend(
   if (balance === undefined) return pending("the platform wallet's balance is unavailable");
   const held = balance.per_subaddress?.find((entry) => entry.address_index === index);
   const unlocked = held?.unlocked_balance ?? 0n;
-  // A payout sweeps the subaddress, so it waits for outputs that unlock
-  // within the normal 10 blocks. An output locked longer (a payer's unlock
-  // time) is left behind rather than holding up the payout for good.
   if (
     held !== undefined &&
     held.balance > unlocked &&
@@ -318,11 +266,9 @@ async function buildAndSend(
       !output.frozen,
   );
   const received = spendable.reduce((sum, output) => sum + output.amount, 0n);
-  // Read twice, the same: no output unlocked in between, so the transaction
-  // below can spend exactly these and owe no change.
   if (received !== unlocked) return pending("the deposit's outputs changed while they were read");
 
-  // The platform's share comes first; the fee comes off the destination's output.
+  // WHY: network cost 0 here: the wallet takes its fee off the destination's output (subtract_fee_from_outputs).
   const share = request.split(received, 0n);
   if (share === undefined) return { status: "too_small", reason: "XMR payout is too small after the platform fee" };
   const platformFee = share.platformFee;
@@ -331,7 +277,6 @@ async function buildAndSend(
   }
 
   const destinations = [{ address: destination, amount: received - platformFee }];
-  // Monero refuses a zero-amount destination: at a 0% fee there is no platform output.
   if (platformFee > 0n) destinations.push({ address: platformAddress!, amount: platformFee });
 
   const built = await wallet.call("transfer", {
@@ -364,8 +309,8 @@ async function buildAndSend(
   );
   if (tx === undefined) return pending("the platform wallet's transfer reply was unreadable");
 
-  // Check what was built before it can be sent: it spends exactly this
-  // subaddress's outputs, and pays F1 with its own fee as the network cost.
+  // WHY: one wallet holds every invoice's outputs: refuse a built transaction that spends anything but
+  // this subaddress's outputs, or that does not pay the F1 split.
   const spentImages = [...tx.spent_key_images.key_images].sort();
   const ownImages = spendable.map((output) => output.key_image).sort();
   const split = request.split(received, tx.fee);
@@ -421,16 +366,11 @@ async function follow(request: PayoutRequest, checkpoint: PayoutCheckpoint, wall
   const planned = checkpoint.plan.transfers;
   if (planned.length === 0) return { status: "pending", reason: "the saved XMR payout has no planned transfers", review: `The saved XMR payout ${saved.txid} lists no transfers; check it by hand.` };
 
-  // The transaction's secret key proves, from the chain, what an address
-  // got. An error means the daemon does not know the transaction.
   const checkTxKey = (address: string) => wallet.call("check_tx_key", { txid: saved.txid, tx_key: saved.txKey, address });
   const first = await checkTxKey(planned[0]!.to);
   if (first === undefined) return { status: "pending", reason: "the platform wallet did not answer" };
 
   if ("error" in first) {
-    // Not on chain or in the pool: send the same signed transaction again.
-    // It has one txid and spends the same outputs, so it lands at most once;
-    // a new one is never built while this one could still land.
     const error = await relay(wallet, saved.metadata, depositAddress, saved.txid);
     if (error === undefined) return { status: "pending", reason: "sent again; waiting for it to be seen" };
     return {

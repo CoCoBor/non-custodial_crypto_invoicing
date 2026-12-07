@@ -10,17 +10,13 @@ import type { ChainAdapter } from "../../src/chains/adapter.js";
 import { computeBlindIndex } from "../../src/security/blind-index.js";
 import { postJson, startTestApp } from "../helpers/http-app.js";
 
-// The payer's side: open the invoice, pick a coin once, or cancel before
-// paying. Plus the merchant API creating both kinds of invoice.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 const BTC_ADDRESS = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
 const TON_ADDRESS = "UQA041P-aOeHTPWoEkr1y6dUDNMGFp9K1AORUeMYF0p2ycC_";
 const TRON_ADDRESS = "TVzYu8aczxtWAF2JmcEZEUapsYqtUWDU1p";
 const LTC_ADDRESS = new litecore.PrivateKey().toAddress().toString();
 const SOL_ADDRESS = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const EVM_ADDRESS = "0x000000000000000000000000000000000000dEaD";
-const PRICES: Record<string, string> = { btc: "50000", ltc: "100", ton: "5", eth: "2000", usdteth: "1", bsc: "500", sol: "125", usdtsol: "1", usdcsol: "1", usdtton: "1", usdttrx: "1", xmr: "250" }; // USD per coin
+const PRICES: Record<string, string> = { btc: "50000", ltc: "100", ton: "5", eth: "2000", usdteth: "1", bsc: "500", sol: "125", usdtsol: "1", usdcsol: "1", usdtton: "1", usdttrx: "1", xmr: "250" };
 
 let baseUrl: string;
 let db: Db;
@@ -28,7 +24,6 @@ let stop: () => Promise<void>;
 let priceAvailable = true;
 const userIds: string[] = [];
 
-// Cancelling asks the chain for payments; these chains show none.
 function emptyChain(asset: "btc" | "ltc" | "ton"): ChainAdapter {
   return {
     asset,
@@ -57,7 +52,6 @@ after(async () => {
   await stop();
 });
 
-/** A merchant with an API key and the given payout addresses. */
 async function merchant(payoutAddresses: Record<string, string>) {
   const userId = randomUUID();
   const apiKey = randomUUID();
@@ -96,7 +90,7 @@ describe("the merchant API", () => {
     assert.equal(invoice?.crypto, "btc");
     assert.equal(invoice?.to_address, BTC_ADDRESS);
     assert.equal(invoice?.underpaid, 2);
-    assert.equal(invoice?.amount, "50000"); // $25 at $50,000/BTC = 0.0005 BTC
+    assert.equal(invoice?.amount, "50000");
     assert.ok(invoice?.address);
     assert.ok(invoice?.private?.private_key, "the deposit key is missing");
     assert.equal(invoice?.fee_rate, "0.05", "the merchant's rate was not copied onto the invoice");
@@ -112,7 +106,7 @@ describe("the merchant API", () => {
     assert.equal(invoice?.crypto, "ton");
     assert.equal(invoice?.to_crypto, "ton");
     assert.equal(invoice?.to_address, TON_ADDRESS);
-    assert.equal(invoice?.amount, "5000000000"); // $25 at $5/TON = 5 TON
+    assert.equal(invoice?.amount, "5000000000");
     assert.match(invoice?.address ?? "", /^UQ/, "a TON deposit is shown non-bounceable");
     assert.ok(invoice?.private?.private_key, "the deposit key is missing");
     assert.equal(invoice?.fee_rate, "0.05");
@@ -128,7 +122,7 @@ describe("the merchant API", () => {
     assert.equal(invoice?.crypto, "ltc");
     assert.equal(invoice?.to_crypto, "ltc");
     assert.equal(invoice?.to_address, LTC_ADDRESS);
-    assert.equal(invoice?.amount, "25000000"); // $25 at $100/LTC = 0.25 LTC
+    assert.equal(invoice?.amount, "25000000");
     assert.match(invoice?.address ?? "", /^L/, "an LTC deposit is a mainnet P2PKH address");
     assert.ok(invoice?.private?.private_key, "the deposit key is missing");
     assert.equal(invoice?.fee_rate, "0.05");
@@ -153,7 +147,7 @@ describe("the merchant API", () => {
     assert.equal(invoice?.crypto, "usdteth");
     assert.equal(invoice?.to_crypto, "usdteth");
     assert.equal(invoice?.to_address, EVM_ADDRESS);
-    assert.equal(invoice?.amount, "25000000"); // $25 at $1 = 25 USDT (6 decimals)
+    assert.equal(invoice?.amount, "25000000");
     assert.match(invoice?.address ?? "", /^0x[0-9a-fA-F]{40}$/);
     assert.ok(invoice?.private?.private_key);
   });
@@ -166,7 +160,7 @@ describe("the merchant API", () => {
     assert.equal(response.status, 201, JSON.stringify(response.body));
     const invoice = await invoiceInDb(response.body.data.invoiceId);
     assert.equal(invoice?.crypto, "bsc");
-    assert.equal(invoice?.amount, "50000000000000000"); // $25 at $500/BNB = 0.05 BNB (18 decimals)
+    assert.equal(invoice?.amount, "50000000000000000");
     assert.match(invoice?.address ?? "", /^0x[0-9a-fA-F]{40}$/);
   });
 
@@ -198,7 +192,7 @@ describe("the merchant API", () => {
     assert.equal(invoice?.crypto, "sol");
     assert.equal(invoice?.to_crypto, "sol");
     assert.equal(invoice?.to_address, SOL_ADDRESS);
-    assert.equal(invoice?.amount, "200000000"); // $25 at $125/SOL = 0.2 SOL (9 decimals)
+    assert.equal(invoice?.amount, "200000000");
     assert.match(invoice?.address ?? "", /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
     assert.ok(invoice?.private?.private_key, "the deposit key is missing");
   });
@@ -212,7 +206,7 @@ describe("the merchant API", () => {
     const invoice = await invoiceInDb(response.body.data.invoiceId);
     assert.equal(invoice?.crypto, "usdtsol");
     assert.equal(invoice?.to_address, SOL_ADDRESS);
-    assert.equal(invoice?.amount, "25000000"); // $25 at $1 = 25 USDT (6 decimals)
+    assert.equal(invoice?.amount, "25000000");
     assert.match(invoice?.address ?? "", /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
   });
 
@@ -226,7 +220,7 @@ describe("the merchant API", () => {
     assert.equal(invoice?.crypto, "usdtton");
     assert.equal(invoice?.to_crypto, "usdtton");
     assert.equal(invoice?.to_address, TON_ADDRESS);
-    assert.equal(invoice?.amount, "25000000"); // $25 at $1 = 25 USDT (6 decimals)
+    assert.equal(invoice?.amount, "25000000");
     assert.match(invoice?.address ?? "", /^UQ[A-Za-z0-9_-]{46}$/);
     assert.ok(invoice?.private?.private_key, "the deposit key is missing");
   });
@@ -241,7 +235,7 @@ describe("the merchant API", () => {
     assert.equal(invoice?.crypto, "usdttrx");
     assert.equal(invoice?.to_crypto, "usdttrx");
     assert.equal(invoice?.to_address, TRON_ADDRESS);
-    assert.equal(invoice?.amount, "25000000"); // $25 at $1 = 25 USDT (6 decimals)
+    assert.equal(invoice?.amount, "25000000");
     assert.equal(checkPayoutAddress("usdttrx", invoice?.address), "valid");
     assert.notEqual(invoice?.address, TRON_ADDRESS);
     assert.ok(invoice?.private?.private_key, "the deposit key is missing");
@@ -293,7 +287,6 @@ describe("the merchant API", () => {
   });
 
   it("creates a merchant's-list invoice without a deposit, offering only coins that can be paid end to end", async () => {
-    // USDC on BSC has no chain adapter yet (its contract is unchecked), so it is not offered.
     const m = await merchant({ btc: BTC_ADDRESS, ton: TON_ADDRESS, ltc: LTC_ADDRESS, usdcbsc: EVM_ADDRESS });
 
     const response = await createInvoice(m.apiKey, { mode: "merchant_list" });
@@ -426,7 +419,7 @@ describe("the payer's page", () => {
     assert.equal(choice.status, 200);
     const payment = choice.body.data.payment;
     assert.equal(payment.crypto, "ton");
-    assert.equal(payment.amount, "5000000000"); // $25 at $5/TON = 5 TON (9 decimals)
+    assert.equal(payment.amount, "5000000000");
     assert.match(payment.address, /^UQ/);
     const invoice = await invoiceInDb(invoiceId);
     assert.equal(invoice?.crypto, "ton");

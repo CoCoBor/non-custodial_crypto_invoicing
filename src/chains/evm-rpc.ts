@@ -2,23 +2,14 @@ import { z } from "zod";
 
 import { env } from "../config/env.js";
 
-/**
- * An EVM JSON-RPC endpoint: NOWNodes in production, a local anvil node in
- * tests. `call` answers the `result` of the reply, or undefined when the call
- * failed or the node answered with an error (already logged). A `null`
- * result (e.g. no receipt yet) is returned as null.
- */
 export type EvmRpc = {
   call: (method: string, params: unknown[]) => Promise<unknown>;
 };
 
 export function createEvmRpc(options: {
   url: string;
-  /** Names the chain in log lines, e.g. "ETH". */
   label: string;
-  /** Sends the NOWNodes api-key header. Off for a local node. */
   sendApiKey?: boolean;
-  /** Defaults to the global fetch, looked up at call time. */
   fetcher?: typeof fetch;
 }): EvmRpc {
   const { url, label } = options;
@@ -35,10 +26,9 @@ export function createEvmRpc(options: {
             Accept: "application/json",
             "Content-Type": "application/json",
           },
-          // Signed transactions travel in params: never logged.
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
           signal: AbortSignal.timeout(10_000),
-          // A redirect would carry the api-key header to another host.
+          // WHY: a redirect would carry the api-key header to another host.
           redirect: "error",
         });
 

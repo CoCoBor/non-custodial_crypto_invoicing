@@ -12,15 +12,6 @@ import { parseFeeRate, payerPaysAskedAmount, payoutSplit } from "../../../src/mo
 import { startBlockbookShim, type BlockbookShim } from "./blockbook-shim.js";
 import { dockerUnavailable, startRegtestNode, type RegtestNode, type UtxoChain } from "./node.js";
 
-// Spec seam 3 for the UTXO chains: the real BTC and LTC adapters pay out from
-// a deposit on a throwaway regtest node (Docker), reached through a
-// Blockbook-shaped shim. Never mainnet. Every amount is read back from the
-// node's own UTXO set by output script.
-//
-// The shim's fee rate is 0.0001 coin/kB = 10,000 base units per 1,000 bytes.
-// Sizes: one P2PKH input (148) + 10 bytes of framing + each output's script
-// length + 9. P2PKH script 25, P2WPKH 22, P2WSH 34.
-
 const skipReason = await dockerUnavailable();
 if (skipReason !== undefined) console.warn(skipReason);
 
@@ -33,7 +24,6 @@ const CHAINS: { chain: UtxoChain; lib: Lib; tooSmall: bigint; makeAdapter: (plat
   {
     chain: "btc",
     lib: bitcore,
-    // Dust for a P2PKH output is 546 sat; 2,000 − 1,920 network cost leaves 80.
     tooSmall: 2_000n,
     makeAdapter: (platformAddress, shim) =>
       createBtcAdapter({ platformAddress, api: blockbookAt(shim.url, "BTC") }),
@@ -41,7 +31,6 @@ const CHAINS: { chain: UtxoChain; lib: Lib; tooSmall: bigint; makeAdapter: (plat
   {
     chain: "ltc",
     lib: litecore as unknown as Lib,
-    // Litecoin's P2PKH dust is 5,460 litoshi; 7,000 − 1,920 leaves 5,080.
     tooSmall: 7_000n,
     makeAdapter: (platformAddress, shim) =>
       createLtcAdapter({ platformAddress, api: blockbookAt(shim.url, "LTC") }),
@@ -70,7 +59,6 @@ for (const { chain, lib, tooSmall, makeAdapter } of CHAINS) {
 
     const livenet = lib.Networks.livenet;
     const p2pkh = () => new lib.PrivateKey(undefined, livenet).toAddress().toString();
-    // bitcore has these; its types leave them out.
     const Address = lib.Address as unknown as {
       fromPublicKey(key: unknown, network: unknown, type: string): { toString(): string };
       payingTo(script: unknown, network: unknown, type: string): { toString(): string };
@@ -95,13 +83,11 @@ for (const { chain, lib, tooSmall, makeAdapter } of CHAINS) {
       await node?.stop();
     });
 
-    /** A fresh adapter with its own platform wallet, so balances start at 0. */
     function freshPlatform(address = p2wpkh()) {
       platform = address;
       adapter = makeAdapter(platform, shim);
     }
 
-    /** A deposit holding `amounts`, each its own confirmed payment, and a request builder. */
     async function fundedDeposit(amounts: bigint[], fields: Partial<PayoutRequest> = {}) {
       const deposit = await adapter.newDeposit();
       for (const amount of amounts) await node.pay(deposit.address, amount);
@@ -127,7 +113,6 @@ for (const { chain, lib, tooSmall, makeAdapter } of CHAINS) {
       return { deposit, saved, request, destination: fixed.destination };
     }
 
-    /** Calls payout until the chain proves it, mining a block after the broadcast. */
     async function payUntilPaid(request: () => PayoutRequest): Promise<PayoutResult> {
       const first = await adapter.payout(request());
       assert.equal(first.status, "pending", show(first));
@@ -304,8 +289,6 @@ for (const { chain, lib, tooSmall, makeAdapter } of CHAINS) {
     });
 
     it("pays a payer-pays invoice paid exactly: the merchant receives exactly the invoice amount", async () => {
-      // The estimate assumes two outputs of the widest standard script, so
-      // with P2WSH merchant and platform addresses the real cost equals it.
       freshPlatform(p2wsh());
       const invoiceAmount = 500_000n;
       const estimate = await adapter.estimateNetworkCost();

@@ -4,12 +4,6 @@ import { cancelUnpaidInvoice } from "./invoice.repository.js";
 
 export type CancelResult = "cancelled" | "payment_seen" | "chain_unavailable";
 
-/**
- * Cancels an invoice while no payment has been seen, for the merchant or the
- * payer. The chain is asked now: the stored paid_amount can be a pass (15 s)
- * old. A failed lookup refuses the cancel rather than cancel blind. Money
- * that lands after this check is caught by the 7-day watch and routed.
- */
 export async function cancelIfUnpaid(
   invoice: { invoice_id: string; status?: string | null; paid_amount?: string | null; crypto?: string | null; address?: string | null },
   chains: ChainRegistry,

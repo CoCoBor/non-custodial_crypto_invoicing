@@ -7,13 +7,8 @@ import { intToDecimalStr } from "../invoice/money.function.js";
 import cryptos from "../storage/cryptos.json" with { type: "json" };
 import type { QuoteAnswer, SwapPort, SwapRequest, SwapStatus, SwapStatusName } from "./swap-port.js";
 
-// Exolix (API v2, float rate) behind the swap port (swap-port.ts), for pairs
-// with XMR on one side: NEAR Intents does not list Monero. Request and reply
-// shapes: https://exolix.com/developers. Replies are in tests/fixtures/exolix/.
-
 const API_URL = "https://exolix.com/api/v2";
 
-/** Exolix's coin and network for an asset (cryptos.json `exolix`); undefined: Exolix does not list it. */
 export function exolixCode(asset: AssetId): { coin: string; network: string } | undefined {
   const coin = cryptos[asset];
   return "exolix" in coin ? coin.exolix : undefined;
@@ -28,8 +23,7 @@ function assetOf(coin: string, network: string): AssetId | undefined {
   });
 }
 
-// Exolix writes amounts as JSON numbers. Read through a float they would be
-// rounded, so every number is kept as its own text.
+// WHY: Exolix writes amounts as JSON numbers: keep their text, a float would round them.
 function parseKeepingNumbers(text: string): unknown {
   return JSON.parse(text, (_key, value: unknown, context?: { source?: string }) =>
     typeof value === "number" && context?.source !== undefined ? expandNumber(context.source) : value,
@@ -38,7 +32,6 @@ function parseKeepingNumbers(text: string): unknown {
 
 const amountText = z.string().regex(/^[0-9]+(?:\.[0-9]+)?$/);
 
-/** A decimal amount in smallest units, exactly; digits beyond the asset's decimals round as asked. */
 function units(text: string, decimals: number, round: "down" | "up"): bigint {
   const [whole = "0", fraction = ""] = text.split(".");
   const kept = BigInt(whole + fraction.slice(0, decimals).padEnd(decimals, "0"));
@@ -78,8 +71,6 @@ const transactionSchema = z.looseObject({
 
 type Transaction = z.infer<typeof transactionSchema>;
 
-// overdue: Exolix gave up waiting for the deposit, but ours was already sent;
-// a person must ask Exolix where it is. refund: a refund is under way.
 const STATUS_MAP: Record<Transaction["status"], SwapStatusName> = {
   wait: "PENDING_DEPOSIT",
   confirmation: "KNOWN_DEPOSIT_TX",
@@ -94,7 +85,6 @@ const STATUS_MAP: Record<Transaction["status"], SwapStatusName> = {
 
 const BELOW_MINIMUM = /below the possible min/i;
 
-/** A price as an exact positive fraction. */
 function fraction(text: string | undefined): { n: bigint; d: bigint } | undefined {
   const match = /^([0-9]+)(?:\.([0-9]{1,36}))?$/.exec(text?.trim() ?? "");
   if (!match) return undefined;
@@ -105,9 +95,7 @@ function fraction(text: string | undefined): { n: bigint; d: bigint } | undefine
 
 export function createExolixSwap(deps: {
   fetch: typeof globalThis.fetch;
-  /** Empty: Exolix is off. It serves no pair, but swaps already open are still followed. */
   apiKey: string;
-  /** USD per whole coin from our own pricing; undefined: no price now. */
   usdPrice: (asset: AssetId) => Promise<string | undefined>;
 }): SwapPort {
   const on = deps.apiKey !== "";
@@ -141,7 +129,6 @@ export function createExolixSwap(deps: {
     }
   }
 
-  /** A refusal: too small when Exolix names its minimum, otherwise unavailable. */
   function refusal(what: string, reply: { status: number; json: unknown }, from: AssetId): QuoteAnswer {
     const parsed = errorReplySchema.safeParse(reply.json);
     const text = parsed.success ? (parsed.data.message ?? parsed.data.error ?? "no message") : "no message";
@@ -163,8 +150,7 @@ export function createExolixSwap(deps: {
       }
       if (request.amountIn <= 0n) return { kind: "too_small", reason: "nothing to swap" };
 
-      // Exolix's float rate has no slippage guarantee of its own, so the
-      // merchant's max loss is checked against our own price before sending.
+      // WHY: Exolix's float rate has no slippage guarantee: check the merchant's max loss against our own prices.
       const floor = await maxLossFloor(request);
       if (floor === undefined) {
         return { kind: "unavailable", reason: `no price of our own for ${request.from} or ${request.to} to check the max loss against` };
@@ -208,7 +194,6 @@ export function createExolixSwap(deps: {
       };
     },
 
-    // Exolix has no deposit hint: it watches its deposit address itself.
     start: async () => true,
 
     async status(swap): Promise<SwapStatus | undefined> {
@@ -232,8 +217,6 @@ export function createExolixSwap(deps: {
       const toAsset = assetOf(transaction.coinTo.coinCode, transaction.coinTo.network);
       const hashIn = transaction.hashIn?.hash;
       const hashOut = transaction.hashOut?.hash;
-      // hashOut is the delivery while Exolix sends the swapped coin, and the
-      // refund's transaction once it refunds.
       const delivering = transaction.status === "sending" || transaction.status === "success";
       return {
         status,
@@ -251,10 +234,6 @@ export function createExolixSwap(deps: {
     },
   };
 
-  /**
-   * The least the merchant may get: what `amountIn` is worth at our own USD
-   * prices, less the max loss, rounded up. undefined: no price for a side.
-   */
   async function maxLossFloor(request: SwapRequest): Promise<bigint | undefined> {
     const [priceFrom, priceTo] = await Promise.all([deps.usdPrice(request.from), deps.usdPrice(request.to)]);
     const from = fraction(priceFrom);
@@ -274,7 +253,6 @@ function lossTooHigh(request: SwapRequest, out: bigint, floor: bigint): QuoteAns
   };
 }
 
-/** Why a created transaction is not the one asked for; undefined when it is. */
 function mismatch(
   transaction: Transaction,
   request: SwapRequest,
@@ -287,15 +265,12 @@ function mismatch(
   if (!same(transaction.coinFrom, from) || !same(transaction.coinTo, to)) return "is for another pair";
   if (transaction.withdrawalAddress !== request.recipient) return "pays another address than the merchant's";
   if (transaction.rateType != null && transaction.rateType !== "float") return `has a ${transaction.rateType} rate, not float`;
-  // Exolix reads the amount through a float (0.123456789012345678 ETH came
-  // back as 0.12345678901234568), so its echo may differ in the last digits.
   const echo = units(transaction.amount, decimalsOf(request.from), "down");
   const difference = echo > request.amountIn ? echo - request.amountIn : request.amountIn - echo;
   if (difference * 1_000_000_000n > request.amountIn) return `is for ${transaction.amount}, not the amount asked`;
   return undefined;
 }
 
-/** JSON with the named fields (exact decimal text) written as bare numbers. */
 function jsonWithNumbers(fields: Record<string, string>, numbers: string[]): string {
   const placeholder = (name: string) => `\u0000${name}\u0000`;
   let text = JSON.stringify(Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, numbers.includes(k) ? placeholder(k) : v])));

@@ -36,27 +36,11 @@ import { openSecret, type SealedSecret } from "../security/secret-envelope.js";
 import type { PricePort } from "./evm.js";
 import { solSavedTxFate } from "./sol-saved-tx.js";
 
-// Payouts from a Solana deposit, in SOL or in an SPL token (USDT, USDC).
-// @solana/kit only builds and signs; every network call goes through the
-// injected SolanaRpc.
-//
-// SOL: one transaction from the deposit, which pays its own fee and ends at
-// exactly 0 lamports.
-//
-// A token: one transaction, signed by the gas wallet as fee payer and by the
-// deposit as the tokens' owner. The gas wallet pays the fee and the rent of
-// any token account the payout creates. There is no separate top-up
-// transaction (as on EVM): the deposit never needs SOL of its own. What the
-// gas wallet spends is converted to token units at the current prices and
-// taken from the merchant's share; it rides on the platform's token transfer.
-
 export type SplToken = { asset: AssetId; mint: string; decimals: number };
 
 export type SolPayoutDeps = {
   rpc: SolanaRpc;
-  /** Our own config: a missing one makes the payout wait with a review note. */
   platformAddress: string | undefined;
-  /** Blocks past its last valid height the finalized chain must be before a saved payout is called lost. */
   lostMarginBlocks?: number;
 };
 
@@ -70,25 +54,14 @@ export function isValidSolAddress(value: string): boolean {
   return isAddress(value);
 }
 
-// Size of an SPL token account. Its rent is what creating one costs.
 const TOKEN_ACCOUNT_SIZE = 165;
 
-// Fee = 5,000 lamports per signature + priority fee. Priority fee = price
-// (micro-lamports per compute unit) × the compute unit LIMIT asked for,
-// rounded up: the limit is charged even if the transaction uses less.
 const LAMPORTS_PER_SIGNATURE = 5_000n;
 const MICROLAMPORTS_PER_LAMPORT = 1_000_000n;
-// 2 compute-budget + up to 2 SOL transfers. Mainnet simulation on 2026-11-09 used 600.
 const SOL_PAYOUT_COMPUTE_UNITS = 1_500;
-// About 60 s of 400 ms blocks past a saved payout's last valid height.
 const DEFAULT_LOST_MARGIN_BLOCKS = 150n;
-// 2 compute-budget + up to 2 create-if-missing + 2 token transfers.
-// Mainnet simulation on 2026-11-09: 30,664 with both accounts created and a close.
 const TOKEN_PAYOUT_COMPUTE_UNITS = 100_000;
 
-// Priority fee price, micro-lamports per compute unit. Most blocks accept 0,
-// so the floor is what we pay on a normal day; the estimate only wins when
-// the network is busy. The cap stops a broken estimate from overpaying.
 const MIN_PRIORITY_FEE = 50_000n;
 const MAX_PRIORITY_FEE = 2_000_000n;
 
@@ -96,19 +69,13 @@ const SOL_ASSET: AssetId = "sol";
 const SOL_DECIMALS = 9;
 const PRICE_DECIMALS = 10;
 
-// Base58 text: 32-byte addresses/blockhashes are 32–44 chars, 64-byte signatures 64–88.
 const base58Address = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
 const base58Signature = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{64,88}$/);
-// Solana sends u64 values (lamports, slots, heights) as JSON numbers; above
-// 2^53 a JS number silently loses digits, and zod 4's int() rejects those.
 const u64Number = z.number().int().nonnegative();
 const u64String = z.string().regex(/^(?:0|[1-9][0-9]*)$/);
 
-// confirmed = voted on by a supermajority, very unlikely to roll back.
-// finalized = cannot roll back. Money is decided on finalized.
+// WHY: money is decided on finalized (it can't roll back); confirmed reads only spot money still arriving or check balances.
 type Commitment = "confirmed" | "finalized";
-
-// ---------- JSON-RPC reads ----------
 
 async function lamportsOf(rpc: SolanaRpc, owner: string, commitment: Commitment): Promise<bigint | undefined> {
   const parsed = z.object({ value: u64Number }).safeParse(await rpc.call("getBalance", [owner, { commitment }]));
@@ -117,11 +84,6 @@ async function lamportsOf(rpc: SolanaRpc, owner: string, commitment: Commitment)
 
 type WalletCheck = { lamports: bigint } | "not-a-wallet";
 
-/**
- * A payout address must be a normal wallet: no account yet, or one the System
- * Program owns. A token account or a program's account would take the money,
- * and nobody could move it out. undefined: the lookup failed.
- */
 async function checkWallet(rpc: SolanaRpc, owner: string): Promise<WalletCheck | undefined> {
   const parsed = z
     .object({ value: z.object({ owner: base58Address, lamports: u64Number, executable: z.boolean() }).nullable() })
@@ -140,11 +102,6 @@ async function checkWallet(rpc: SolanaRpc, owner: string): Promise<WalletCheck |
 
 type TokenAccount = { amount: bigint; frozen: boolean };
 
-/**
- * The token account at `account`. null: there is none. `problem`: something
- * that is not `owner`'s account for this mint sits there. undefined: the
- * lookup failed.
- */
 async function tokenAccountAt(
   rpc: SolanaRpc,
   account: string,
@@ -184,7 +141,6 @@ async function tokenAccountAt(
   return { amount: BigInt(info.tokenAmount.amount), frozen: info.state === "frozen" };
 }
 
-/** A wallet holds a token in its associated token account: wallets and exchanges send there. */
 export async function associatedTokenAccount(owner: string, mint: string): Promise<Address> {
   const [ata] = await findAssociatedTokenPda({
     owner: toSolAddress(owner),
@@ -199,7 +155,6 @@ async function rentExemption(rpc: SolanaRpc, space: number): Promise<bigint | un
   return parsed.success ? BigInt(parsed.data) : undefined;
 }
 
-/** The 75th percentile of recent priority fee prices, within the floor and the cap. */
 async function priorityFeePrice(rpc: SolanaRpc): Promise<bigint | undefined> {
   const parsed = z
     .array(z.object({ slot: u64Number, prioritizationFee: u64Number }))
@@ -212,7 +167,6 @@ async function priorityFeePrice(rpc: SolanaRpc): Promise<bigint | undefined> {
   return p75;
 }
 
-// A transaction can land only while the block height is at most lastValidBlockHeight.
 async function latestBlockhash(rpc: SolanaRpc) {
   const parsed = z
     .object({ value: z.object({ blockhash: base58Address, lastValidBlockHeight: u64Number }) })
@@ -221,13 +175,11 @@ async function latestBlockhash(rpc: SolanaRpc) {
 }
 
 async function broadcast(rpc: SolanaRpc, state: SavedTx): Promise<void> {
-  // Preflight stays on: a transaction that would fail is refused before it
-  // costs a fee. The same signed bytes can land at most once.
   const sent = base58Signature.safeParse(
     await rpc.call("sendTransaction", [state.wire, { encoding: "base64", preflightCommitment: "confirmed" }]),
   );
   if (sent.success && sent.data === state.signature) console.log("SOL payout transaction broadcast:", state.signature);
-  // A refused send is already logged by the RPC client; the status decides next round.
+  // WHY: never fail on a refused send: the signature status decides next round.
 }
 
 const instructionSchema = z.object({
@@ -251,7 +203,6 @@ const parsedTransactionSchema = z.object({
 });
 type ParsedTransaction = z.infer<typeof parsedTransactionSchema>;
 
-/** A finalized transaction with parsed instructions. undefined: unavailable now. */
 async function finalizedTransaction(rpc: SolanaRpc, signature: string): Promise<ParsedTransaction | undefined> {
   const parsed = parsedTransactionSchema.safeParse(
     await rpc.call("getTransaction", [
@@ -261,8 +212,6 @@ async function finalizedTransaction(rpc: SolanaRpc, signature: string): Promise<
   );
   return parsed.success ? parsed.data : undefined;
 }
-
-// ---------- Signing ----------
 
 type Lifetime = { blockhash: string; lastValidBlockHeight: number };
 
@@ -277,7 +226,6 @@ async function signTransaction(feePayer: KeyPairSigner, instructions: Instructio
       ),
     (m) => appendTransactionMessageInstructions(instructions, m),
   );
-  // Signers come from the fee payer and the instructions' accounts.
   const signed = await signTransactionMessageWithSigners(message);
   assertIsTransactionWithinSizeLimit(signed);
   return { signature: getSignatureFromTransaction(signed) as string, wire: getBase64EncodedWireTransaction(signed) as string };
@@ -291,12 +239,9 @@ function networkFee(signatures: bigint, computeUnits: number, price: bigint): bi
   return LAMPORTS_PER_SIGNATURE * signatures + ceilDivide(BigInt(computeUnits) * price, MICROLAMPORTS_PER_LAMPORT);
 }
 
-/** The key text is base58 of 64 bytes (src/crypto/sol.ts). Kit checks both halves match. */
 async function loadSigner(secret: string): Promise<KeyPairSigner> {
   return await createKeyPairSignerFromBytes(getBase58Encoder().encode(secret));
 }
-
-// ---------- Checkpoint state ----------
 
 const plannedTransferSchema = z.object({
   kind: z.enum(["gas_top_up", "merchant_payout", "platform_fee", "refund_route", "swap_deposit"]),
@@ -309,9 +254,7 @@ const savedTxSchema = z.object({
   mode: z.enum(["native", "token"]),
   signature: base58Signature,
   wire: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/),
-  // The transaction can never land once the finalized block height is above this.
   lastValidBlockHeight: u64String,
-  // Token payouts: the gas wallet that signed as fee payer.
   feePayer: base58Address.optional(),
   transfers: z.array(plannedTransferSchema).min(1),
 });
@@ -345,8 +288,6 @@ function unreadable(depositAddress: string): PayoutResult {
   };
 }
 
-// ---------- Shared checks ----------
-
 const nothingSent = (depositAddress: string, what = "funds") =>
   `Nothing was sent: all ${what} are still at deposit address ${depositAddress}.`;
 
@@ -361,7 +302,6 @@ function stopped(depositAddress: string, reason: string, what?: string): PayoutR
 const NOT_A_WALLET =
   "is not a normal Solana wallet (a program owns it; a common mistake is giving a token account instead of the wallet address), so funds sent there could be locked";
 
-/** Checks shared by both payouts. A PayoutResult ends the payout there. */
 async function prepare(
   request: PayoutRequest,
   deps: SolPayoutDeps,
@@ -394,10 +334,6 @@ async function prepare(
   return { deposit, platformAddress };
 }
 
-/**
- * Follows a saved payout: re-sends the same signed bytes while they can still
- * land, rebuilds once they provably never can, and proves a finalized one.
- */
 async function follow(
   request: PayoutRequest,
   rpc: SolanaRpc,
@@ -412,7 +348,6 @@ async function follow(
   if (found.fate === "lost") {
     const rebuilt = await rebuild();
     if (rebuilt.status !== "too_small") return rebuilt;
-    // The plan was saved before, so the watcher treats this payout as in flight.
     return {
       status: "pending",
       reason: rebuilt.reason,
@@ -475,15 +410,6 @@ async function saveAndSend(
   return { status: "pending", reason: "broadcast; waiting until it is finalized" };
 }
 
-// ---------- SOL ----------
-
-/**
- * The F1 split of a SOL deposit, which ends at exactly 0. Solana rule: after
- * a transaction every account holds 0 or at least the rent minimum. So a
- * platform fee too small to open an empty platform wallet goes to the
- * merchant, and a merchant share too small to open theirs is too small to
- * forward (undefined).
- */
 function planSol(input: {
   total: bigint;
   priorityFee: bigint;
@@ -523,7 +449,6 @@ const solTransferProof = (depositAddress: string) => async (tx: ParsedTransactio
   return lamports;
 };
 
-/** The SOL side of ChainAdapter.payout (src/chains/adapter.ts). Never touches the database. */
 export async function payOutSol(request: PayoutRequest, deps: SolPayoutDeps): Promise<PayoutResult> {
   if (request.checkpoint !== undefined) {
     const state = readState(request.checkpoint.state);
@@ -543,8 +468,6 @@ async function startSol(request: PayoutRequest, deps: SolPayoutDeps): Promise<Pa
 
   const [total, seen] = await Promise.all([lamportsOf(rpc, depositAddress, "finalized"), lamportsOf(rpc, depositAddress, "confirmed")]);
   if (total === undefined || seen === undefined) return { status: "pending", reason: "deposit balance unavailable" };
-  // The transaction must empty the deposit exactly: a payment still arriving
-  // would leave a remainder, which may be below the rent minimum.
   if (seen !== total) return { status: "pending", reason: "a payment to the deposit is not finalized yet" };
   if (total < request.minimumAmount || total === 0n) return { status: "pending", reason: "the deposit holds less than the payout minimum" };
 
@@ -599,12 +522,7 @@ async function startSol(request: PayoutRequest, deps: SolPayoutDeps): Promise<Pa
   return await saveAndSend(request, rpc, state, plan.platformFee, plan.networkCost);
 }
 
-// ---------- SPL tokens ----------
-
-/**
- * `lamports` in token units at the current USD prices, rounded up (in the
- * platform's favour). undefined when a price is unavailable.
- */
+// WHY: round up, in the platform's favour: the gas wallet's spend must be fully reimbursed.
 async function lamportsInTokenUnits(lamports: bigint, token: SplToken, getPrice: PricePort): Promise<bigint | undefined> {
   if (lamports === 0n) return 0n;
   const [solText, tokenText] = await Promise.all([getPrice(SOL_ASSET, "usd"), getPrice(token.asset, "usd")]);
@@ -616,11 +534,6 @@ async function lamportsInTokenUnits(lamports: bigint, token: SplToken, getPrice:
 
 const tokenPayoutFee = (priorityFee: bigint) => networkFee(2n, TOKEN_PAYOUT_COMPUTE_UNITS, priorityFee);
 
-/**
- * Payer-pays estimate for a token deposit, in token units: the fee of one
- * token payout whose receivers already hold the token, at today's priority
- * fee and prices. Creating a receiver's token account costs its rent on top.
- */
 export async function estimateSplNetworkCost(deps: { rpc: SolanaRpc; token: SplToken; getPrice: PricePort }): Promise<bigint | undefined> {
   const price = await priorityFeePrice(deps.rpc);
   if (price === undefined) return undefined;
@@ -629,7 +542,6 @@ export async function estimateSplNetworkCost(deps: { rpc: SolanaRpc; token: SplT
 
 type TokenReceiver = { ata: Address; exists: boolean } | { problem: string };
 
-/** Can `owner` receive the token? exists=false: the payout creates the account. */
 async function tokenReceiver(rpc: SolanaRpc, owner: string, token: SplToken): Promise<TokenReceiver | undefined> {
   const ata = await associatedTokenAccount(owner, token.mint);
   const account = await tokenAccountAt(rpc, ata, owner, token, "confirmed");
@@ -672,7 +584,6 @@ const splTransferProof = (depositAddress: string, token: SplToken) => {
   };
   return async (tx: ParsedTransaction, planned: SavedTx["transfers"][number], feePayer: string): Promise<bigint | undefined> => {
     if (planned.kind !== "gas_top_up") return await proof(tx, planned);
-    // What the gas wallet really spent: the fee and the rent of the accounts it created.
     const index = tx.transaction.message.accountKeys.findIndex((key) => key.pubkey === feePayer);
     const before = tx.meta.preBalances[index];
     const after = tx.meta.postBalances[index];
@@ -681,7 +592,6 @@ const splTransferProof = (depositAddress: string, token: SplToken) => {
   };
 };
 
-/** The token side of ChainAdapter.payout (src/chains/adapter.ts). Never touches the database. */
 export async function payOutSplToken(request: PayoutRequest, deps: SplPayoutDeps): Promise<PayoutResult> {
   if (request.checkpoint !== undefined) {
     const state = readState(request.checkpoint.state);
@@ -736,7 +646,6 @@ async function startSplToken(request: PayoutRequest, deps: SplPayoutDeps): Promi
   }
   const received = final?.amount ?? 0n;
   const seenAmount = seen !== null && !("problem" in seen) ? seen.amount : 0n;
-  // Send exactly what is final; a payment still arriving would be left behind.
   if (seenAmount !== received) return { status: "pending", reason: "a payment to the deposit is not finalized yet" };
   if (received < request.minimumAmount || received === 0n) return { status: "pending", reason: "the deposit holds less than the payout minimum" };
 
@@ -771,8 +680,6 @@ async function startSplToken(request: PayoutRequest, deps: SplPayoutDeps): Promi
     return { status: "pending", reason: "SOL rent or fee lookup failed" };
   }
 
-  // Every token payout makes a platform transfer: it carries at least the
-  // reimbursement of the gas wallet's spend, which is never 0.
   const accountsToCreate = (receiver.exists ? 0n : 1n) + (platform.exists ? 0n : 1n);
   const gasSpend = tokenPayoutFee(priorityFee) + accountsToCreate * tokenRent;
   const reimbursement = await lamportsInTokenUnits(gasSpend, token, deps.getPrice);
@@ -781,7 +688,6 @@ async function startSplToken(request: PayoutRequest, deps: SplPayoutDeps): Promi
   if (split === undefined) return { status: "too_small", reason: `${token.asset} payout is too small after the fee, the network cost and the rent` };
   const platformAmount = split.platformFee + reimbursement;
 
-  // The gas wallet must also keep the rent minimum itself, or Solana refuses the transaction.
   const gasBalance = await lamportsOf(rpc, gas.address, "confirmed");
   if (gasBalance === undefined) return { status: "pending", reason: "SOL gas wallet lookup failed" };
   if (gasBalance < gasSpend + rentMinimum) {
@@ -816,12 +722,10 @@ async function startSplToken(request: PayoutRequest, deps: SplPayoutDeps): Promi
     lastValidBlockHeight: String(lifetime.lastValidBlockHeight),
     feePayer: gas.address,
     transfers: [
-      // In lamports: the gas wallet's spend for this deposit. The other two are in token units.
       { kind: "gas_top_up", to: depositAddress, amount: gasSpend.toString() },
       { kind: destinationKind, to: destination, amount: split.merchantAmount.toString() },
       { kind: "platform_fee", to: platformAddress, amount: platformAmount.toString() },
     ],
   };
-  // networkCost in token units: the gas wallet's spend, converted.
   return await saveAndSend(request, rpc, state, split.platformFee, reimbursement);
 }

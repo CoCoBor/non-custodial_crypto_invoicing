@@ -9,14 +9,10 @@ import {
   splitPayout,
 } from "../../src/money/payout-split.js";
 
-// The one rule every chain's payout uses to split a deposit between the
-// platform and the merchant. Amounts are in the coin's smallest unit.
-
-const FIVE_PERCENT = 5_000_000n; // 0.05 with 8 decimals
+const FIVE_PERCENT = 5_000_000n;
 
 describe("splitPayout", () => {
   it("takes the fee rate of everything received; the network cost comes from the merchant's share", () => {
-    // fee = 5% × 100,000 = 5,000; merchant = 100,000 − 5,000 − 1,000 = 94,000
     assert.deepEqual(
       splitPayout({ received: 100_000n, networkCost: 1_000n, feeRate: FIVE_PERCENT }),
       { platformFee: 5_000n, merchantAmount: 94_000n },
@@ -33,7 +29,6 @@ describe("splitPayout", () => {
   });
 
   it("rounds the platform fee up, never down", () => {
-    // 1001 × 0.5% = 5.005
     assert.deepEqual(
       splitPayout({ received: 1_001n, networkCost: 0n, feeRate: parseFeeRate("0.005")! }),
       { platformFee: 6n, merchantAmount: 995n },
@@ -54,11 +49,8 @@ describe("splitPayout", () => {
   });
 
   it("is too small to forward when the fee plus the network cost leave the merchant nothing", () => {
-    // 701: fee = ceil(35.05) = 36; merchant = 701 − 36 − 700 = −35
     assert.equal(splitPayout({ received: 701n, networkCost: 700n, feeRate: FIVE_PERCENT }), undefined);
-    // 737: fee = ceil(36.85) = 37; merchant = 737 − 37 − 700 = 0
     assert.equal(splitPayout({ received: 737n, networkCost: 700n, feeRate: FIVE_PERCENT }), undefined);
-    // 738: fee = ceil(36.9) = 37; merchant = 738 − 37 − 700 = 1, the least it forwards
     assert.deepEqual(
       splitPayout({ received: 738n, networkCost: 700n, feeRate: FIVE_PERCENT }),
       { platformFee: 37n, merchantAmount: 1n },
@@ -83,12 +75,10 @@ describe("splitPayout", () => {
   });
 
   it("takes no fee on money that already paid it (a refunded swap's money), and the rate on the rest", () => {
-    // fee = ceil(5% × (100,000 − 60,000)) = 2,000; merchant = 100,000 − 2,000 − 1,000 = 97,000
     assert.deepEqual(
       splitPayout({ received: 100_000n, networkCost: 1_000n, feeRate: FIVE_PERCENT, feeExempt: 60_000n }),
       { platformFee: 2_000n, merchantAmount: 97_000n },
     );
-    // All of it already paid: no fee, the network cost still comes out.
     assert.deepEqual(
       splitPayout({ received: 92_000n, networkCost: 1_000n, feeRate: FIVE_PERCENT, feeExempt: 94_000n }),
       { platformFee: 0n, merchantAmount: 91_000n },
@@ -152,8 +142,6 @@ describe("payoutSplit", () => {
 });
 
 describe("payerPaysAskedAmount", () => {
-  // asked = ceil((invoice + estimate) / (1 − rate)): the least that, split by
-  // F1 with the estimated network cost, leaves the merchant the invoice amount.
   const cases: {
     name: string;
     invoiceAmount: bigint;
@@ -161,17 +149,11 @@ describe("payerPaysAskedAmount", () => {
     feeRate: bigint;
     asked: bigint;
   }[] = [
-    // 100,000 + 1,000
     { name: "0%: the invoice plus the estimate", invoiceAmount: 100_000n, estimatedNetworkCost: 1_000n, feeRate: 0n, asked: 101_000n },
-    // 101,000 / 0.95 = 106,315.79 → 106,316; fee = ceil(5,315.8) = 5,316; 106,316 − 5,316 − 1,000 = 100,000
     { name: "5%, rounded up", invoiceAmount: 100_000n, estimatedNetworkCost: 1_000n, feeRate: FIVE_PERCENT, asked: 106_316n },
-    // 95,000 / 0.95 = 100,000 exactly; fee = 5,000; 100,000 − 5,000 − 1,000 = 94,000
     { name: "5%, dividing exactly", invoiceAmount: 94_000n, estimatedNetworkCost: 1_000n, feeRate: FIVE_PERCENT, asked: 100_000n },
-    // 20 / 0.95 = 21.05 → 22, not 21: at 21 the fee is ceil(1.05) = 2, leaving 19
     { name: "5%, where the rounded-up fee costs one more unit", invoiceAmount: 20n, estimatedNetworkCost: 0n, feeRate: FIVE_PERCENT, asked: 22n },
-    // 1 / 0.995 = 1.005 → 2; fee = ceil(0.01) = 1; 2 − 1 = 1
     { name: "0.5% on the smallest amount", invoiceAmount: 1n, estimatedNetworkCost: 0n, feeRate: parseFeeRate("0.005")!, asked: 2n },
-    // 5.005 TON / 0.95 = 5.268421052… TON → 5,268,421,053 nanoton
     { name: "5% on a TON invoice with the TON fee budget", invoiceAmount: 5_000_000_000n, estimatedNetworkCost: 5_000_000n, feeRate: FIVE_PERCENT, asked: 5_268_421_053n },
   ];
 

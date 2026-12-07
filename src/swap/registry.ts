@@ -6,11 +6,6 @@ import { createNearIntentsSwap } from "./near.js";
 import { createSwapRouter } from "./router.js";
 import type { SwapPort } from "./swap-port.js";
 
-/**
- * Every swap provider behind one port. NEAR Intents serves every pair both of
- * whose assets it lists (no XMR); Exolix serves pairs with XMR on one side,
- * when it has an API key.
- */
 export function createSwapProvider(config: {
   fetch: typeof globalThis.fetch;
   nearJwt: string;
@@ -24,7 +19,6 @@ export function createSwapProvider(config: {
   });
 }
 
-// The swap port the app and the watcher use.
 export const swapProvider: SwapPort = createSwapProvider({
   fetch: (input, init) => fetch(input, init),
   nearJwt: env.nearIntentsJwt,

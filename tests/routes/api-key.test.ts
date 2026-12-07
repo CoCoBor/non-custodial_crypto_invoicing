@@ -7,8 +7,6 @@ import { computeBlindIndex } from "../../src/security/blind-index.js";
 import { logIn, postJson, registerMerchant, startTestApp } from "../helpers/http-app.js";
 import { freshTotpCode } from "../helpers/totp.js";
 
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 let baseUrl: string;
@@ -33,7 +31,6 @@ async function loggedInMerchant() {
   return { ...merchant, cookie, totpSecret };
 }
 
-/** Making a key needs a fresh TOTP code from the merchant's authenticator. */
 async function makeApiKey(merchant: { cookie: string; userId: string; totpSecret: string }) {
   const totpCode = await freshTotpCode(db, merchant.userId, merchant.totpSecret);
   return await postJson(`${baseUrl}/auth/api-key`, { totpCode }, { cookie: merchant.cookie });
@@ -66,8 +63,7 @@ describe("API keys", () => {
     assert.match(response.headers.get("cache-control") ?? "", /no-store/);
     const apiKey: string = response.body.data.apiKey;
     assert.match(apiKey, UUID_V4);
-    // Two separate randomUUID() calls: an api key that equals the public user
-    // id would leak one from the other.
+    // DECISION: an API key that equals the public user id would leak one from the other.
     assert.notEqual(apiKey, merchant.userId);
 
     const user = await db.collection("users").findOne({ user_id: merchant.userId });
@@ -81,7 +77,6 @@ describe("API keys", () => {
 
     const response = await createInvoiceWith(apiKey);
 
-    // Past authentication; refused only because no payout address is saved.
     assert.equal(response.status, 409);
     assert.equal(response.body.error.code, "PAYOUT_ADDRESS_REQUIRED");
   });

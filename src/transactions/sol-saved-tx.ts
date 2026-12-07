@@ -10,10 +10,6 @@ async function finalizedBlockHeight(rpc: SolanaRpc): Promise<bigint | undefined>
   return parsed.success ? BigInt(parsed.data) : undefined;
 }
 
-/**
- * undefined: the lookup failed. null: not found (not landed yet, or expired).
- * err set: it landed and failed: the fee was paid, nothing else happened.
- */
 async function signatureStatus(rpc: SolanaRpc, signature: string) {
   const parsed = z
     .object({
@@ -29,7 +25,7 @@ async function signatureStatus(rpc: SolanaRpc, signature: string) {
     .safeParse(
       await rpc.call("getSignatureStatuses", [
         [signature],
-        // Also look past the recent cache, so an old transaction is found, not "null".
+        // WHY: without it an old landed transaction reads as not found, could be called lost, and be paid twice.
         { searchTransactionHistory: true },
       ]),
     );
@@ -46,17 +42,12 @@ export async function solSavedTxFate(
   lostMarginBlocks: bigint,
 ): Promise<SavedTxFate<SignatureStatus>> {
   return await savedTxFate({
-    // Read the finalized height BEFORE the status: if it is already past
-    // lastValidBlockHeight and the status still finds nothing, it never landed.
     windowBeforeLookup: true,
     lookup: () => signatureStatus(rpc, saved.signature),
     lookupFailed: "SOL signature status unavailable",
     window: async () => {
       const height = await finalizedBlockHeight(rpc);
       if (height === undefined) return { unavailable: "SOL block height unavailable" };
-      // A provider's nodes can be at different heights: the one answering the
-      // status may not have the block holding it yet. Only a margin past the
-      // last valid height, and a second lookup, prove it never landed.
       return windowFromHead({
         head: height,
         lastValid: BigInt(saved.lastValidBlockHeight),

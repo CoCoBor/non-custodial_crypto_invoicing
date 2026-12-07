@@ -14,12 +14,7 @@ import {
   disconnectFromMongoDB,
 } from "../../src/infrastructure/database/mongodb.js";
 
-// Needs a test database, e.g.
-//   MONGODB_URI=mongodb://127.0.0.1:27018 MONGODB_DATABASE=merchant_test npm test
-//
-// The app may not reach the network: prices come from exchanges, so a request
-// that passes address checks stops at "price unavailable" (503). That is how
-// these tests tell "address accepted" from "address refused" (409).
+// WHY: no network here: an accepted address stops at "price unavailable" (503); a refused one gets 409.
 
 const realFetch = globalThis.fetch;
 const externalCalls: string[] = [];
@@ -52,7 +47,6 @@ after(async () => {
   globalThis.fetch = realFetch;
 });
 
-/** A merchant whose only saved payout address is `address` for `asset`. */
 async function merchantWithPayoutAddress(asset: string, address: string) {
   const merchantKey = randomUUID();
   const userId = randomUUID();
@@ -81,9 +75,6 @@ async function createInvoice(
   return { status: response.status, code: body.error?.code ?? body.code };
 }
 
-// Every deposit this route creates is BTC, and a fixed-coin invoice pays out
-// in the coin paid (since ticket 15 a BTC deposit no longer pays out as
-// usdceth in fixed mode; that is swap mode now).
 const VALID_AND_PAYABLE: [asset: string, address: string, label: string][] = [
   ["btc", "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "legacy"],
   ["btc", "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy", "P2SH"],
@@ -130,8 +121,6 @@ describe("creating an invoice checks the payout address for the coin's own chain
     });
   }
 
-  // The address passes its chain's check, but a BTC deposit can't be paid out
-  // as this coin yet: creating the invoice would strand the payer's BTC.
   for (const [asset, address, label] of VALID_NOT_PAYABLE_YET) {
     it(`accepts a ${label} ${asset} address but refuses the invoice: no payout from BTC yet`, async () => {
       const merchantKey = await merchantWithPayoutAddress(asset, address);
@@ -180,7 +169,6 @@ describe("creating an invoice checks the payout address for the coin's own chain
   }
 
   it("never reaches the network for an address check", () => {
-    // Only price lookups may have been attempted (and refused).
     assert.ok(!externalCalls.some((host) => host.includes("nownodes")));
   });
 });

@@ -8,12 +8,6 @@ import { computeBlindIndex } from "../../src/security/blind-index.js";
 import { unusedSwap } from "../helpers/fake-swap.js";
 import { postJson, startTestApp } from "../helpers/http-app.js";
 
-// Spec story 52: the payer is sent back to the shop after paying. The shop
-// sets return_url when it creates the invoice; the payer's page hands it out
-// once the payer is done (paid, or the invoice expired or was cancelled).
-// Story 75: it is never proof of payment, so nothing about the payment is added to it.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test.
-
 const BTC_ADDRESS = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
 const RETURN_URL = "https://shop.example/thanks?order=42";
 

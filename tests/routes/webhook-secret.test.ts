@@ -6,9 +6,6 @@ import type { Db } from "mongodb";
 import { logIn, postJson, registerMerchant, startTestApp } from "../helpers/http-app.js";
 import { freshTotpCode } from "../helpers/totp.js";
 
-// The secret the merchant's server uses to check our webhook signatures.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 let baseUrl: string;
 let db: Db;
 let stop: () => Promise<void>;

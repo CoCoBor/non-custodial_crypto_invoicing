@@ -6,10 +6,6 @@ import { loginChallengeMessage, type RecoveryAction } from "../../src/auth/login
 
 ed.hashes.sha512 = sha512;
 
-/**
- * What the merchant's browser does: derive the key from the 12 words and sign
- * the server's challenge. The words never leave the browser.
- */
 export function signChallenge(
   recoveryPhrase: string,
   challenge: string,

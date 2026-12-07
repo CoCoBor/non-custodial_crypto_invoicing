@@ -7,11 +7,6 @@ import { createXmrAdapter } from "../../../src/chains/xmr.js";
 import { payerPaysAskedAmount, payoutSplit, splitPayout } from "../../../src/money/payout-split.js";
 import { findMoneroBinDir, moneroMissing, must, PLATFORM_LOGIN, startMoneroRegtest, type MoneroRegtest } from "./regtest.js";
 
-// The XMR adapter on a real Monero regtest chain (monerod + monero-wallet-rpc
-// v0.18.5.4). One chain for the whole file; every amount is in piconero.
-// Receivers are separate wallets, so what arrives is read from the wallet
-// that owns the address, not only from the payout's own proof.
-
 const XMR = 1_000_000_000_000n;
 const FIVE_PERCENT = 5_000_000n;
 const UNLOCK_BLOCKS = 10;
@@ -21,7 +16,6 @@ if (skip) console.log(skip);
 
 const show = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => (typeof item === "bigint" ? item.toString() : item));
 
-/** A watcher stand-in: keeps the last saved checkpoint, like the invoice's tx.raw. */
 function checkpointStore(accept = true) {
   const store: { checkpoint: PayoutCheckpoint | undefined; saves: number } = { checkpoint: undefined, saves: 0 };
   const save = async (next: PayoutCheckpoint) => {
@@ -33,7 +27,6 @@ function checkpointStore(accept = true) {
   return { store, save };
 }
 
-/** Counts the platform wallet calls that build or send, and can drop a relay (a crash right after the save). */
 function watchedWallet(inner: MoneroRpc) {
   const counts = { transfer: 0, relay_tx: 0 };
   let dropRelays = 0;
@@ -109,7 +102,6 @@ describe("XMR adapter on a regtest chain", { skip }, () => {
     ...overrides,
   });
 
-  /** A funded deposit with unlocked outputs: paid `amounts` (one transaction each), mined and unlocked. */
   async function fundedDeposit(amounts: bigint[]) {
     const deposit = (await adapter.newDeposit()) as { address: string; key: { kind: "subaddress"; index: number } };
     for (const amount of amounts) await chain.pay([{ address: deposit.address, amount }]);
@@ -117,7 +109,6 @@ describe("XMR adapter on a regtest chain", { skip }, () => {
     return deposit;
   }
 
-  /** Runs payout passes the way the watcher does (saving, then following the checkpoint) until it settles. */
   async function payOut(deposit: Awaited<ReturnType<typeof fundedDeposit>>, overrides: Partial<PayoutRequest> = {}) {
     const { store, save } = checkpointStore();
     let result: PayoutResult = { status: "pending", reason: "not run" };
@@ -130,8 +121,6 @@ describe("XMR adapter on a regtest chain", { skip }, () => {
 
   before(async () => {
     chain = await startMoneroRegtest(findMoneroBinDir()!);
-    // Coinbase outputs unlock after 60 blocks, and a ring of 16 needs that
-    // many outputs on chain.
     await chain.mine(120);
     platformWallet = watchedWallet(chain.wallets.platform);
     adapter = createXmrAdapter({ wallet: platformWallet.rpc, daemon: chain.daemon, platformAddress: chain.addresses.fee });
@@ -267,7 +256,6 @@ describe("XMR adapter on a regtest chain", { skip }, () => {
     });
 
     assert.equal(result.status, "paid", show(result));
-    // 5% of the 0.4 XMR that has not paid its fee.
     assert.equal(store.checkpoint!.plan.platformFee, XMR / 50n);
     const paid = result as Extract<PayoutResult, { status: "paid" }>;
     assert.deepEqual(paid.transfers.map((t) => [t.kind, t.amount]), [

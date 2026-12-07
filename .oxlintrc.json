@@ -46,6 +46,14 @@
       "rules": { "architecture/saved-tx-lookup-via-port": "error" }
     },
     {
+      "files": ["src/**/*.ts", "tests/**/*.ts", "lint/**/*.js"],
+      "rules": { "architecture/comment-policy": "error" }
+    },
+    {
+      "files": ["src/database/**"],
+      "rules": { "architecture/comment-policy": "off" }
+    },
+    {
       "files": ["src/transactions/evm-saved-tx.ts", "src/transactions/tron-saved-tx.ts", "src/transactions/sol-saved-tx.ts"],
       "rules": { "architecture/saved-tx-lookup-via-port": "off" }
     },

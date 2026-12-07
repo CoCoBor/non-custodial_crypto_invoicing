@@ -10,18 +10,11 @@ import {
   parseExchangeRateApi,
 } from "../../src/invoice/fx-rates.js";
 
-// The USD → fiat port. Replies come from tests/fixtures/fx:
-// - currency-api-usd.json: recorded from jsDelivr, 2026-11-18 (one public GET, no key);
-// - currency-api-usd-pages-dev.json: recorded from the Cloudflare Pages mirror, same day;
-// - exchangerate-api-docs-sample.json: ExchangeRate-API's documented sample
-//   (https://www.exchangerate-api.com/docs/standard-requests), without its
-//   "..." placeholder lines. Not a recorded reply: no real key is ever used.
-
 const fixture = (name: string) =>
   readFileSync(new URL(`../fixtures/fx/${name}`, import.meta.url), "utf8");
-const JSDELIVR = fixture("currency-api-usd.json"); // date 2026-11-17
-const PAGES_DEV = fixture("currency-api-usd-pages-dev.json"); // date 2026-11-18
-const ER_SAMPLE = fixture("exchangerate-api-docs-sample.json"); // 2020-03-27
+const JSDELIVR = fixture("currency-api-usd.json");
+const PAGES_DEV = fixture("currency-api-usd-pages-dev.json");
+const ER_SAMPLE = fixture("exchangerate-api-docs-sample.json");
 
 const NOV_17 = Date.UTC(2026, 10, 17);
 const NOV_18 = Date.UTC(2026, 10, 18);
@@ -77,7 +70,6 @@ describe("parsing the providers' replies", () => {
   });
 });
 
-/** A fetch that answers from a URL → reply map and records what was asked. */
 function fakeFetch(replies: Record<string, string | number>) {
   const asked: string[] = [];
   const fetchFn = (async (input: string | URL | Request) => {

@@ -34,22 +34,14 @@ import { watchUntil } from "./watch-window.js";
 
 export type WatcherPorts = {
   now: () => number;
-  /** The chain adapters, keyed by deposit asset. */
   chains: ChainRegistry;
-  /** The swap provider: swap invoices, and refund routing's swap to the receive coin. */
   swap: SwapPort;
 };
 
-/**
- * One look at every open invoice, then at every closed one still watched,
- * then the work adapters do after a proven payout.
- */
 export async function runWatcherPass(
   ports: WatcherPorts,
   isStopped: () => boolean = () => false,
 ): Promise<void> {
-  // A merchant's-list or swap invoice has no deposit address until the payer picks
-  // a coin, so there is nothing on chain to look at: only the clock.
   const now = ports.now();
   await moveInvoices({
     where: {
@@ -67,8 +59,6 @@ export async function runWatcherPass(
     at: now,
   });
 
-  // Listed first, so an invoice that closes in this pass is watched from the
-  // next one: its deposit was just looked at.
   const closed = await closedInvoicesToWatch(now, depositAssets(ports.chains));
 
   const invoices = await Invoice.find({
@@ -86,7 +76,6 @@ export async function runWatcherPass(
     const adapter = isAssetId(invoice.crypto) ? ports.chains[invoice.crypto] : undefined;
     if (adapter === undefined) continue;
 
-    // One invoice failing must not hold up the others.
     try {
       if (invoice.status === "confirmed" || invoice.status === "processing") {
         await payOut(invoice.invoice_id, adapter, ports);
@@ -109,7 +98,6 @@ export async function runWatcherPass(
     }
   }
 
-  // Listed last, so a payout proven in this pass starts its work at once.
   for (const invoice of await invoicesAfterPayout(assetsWithAfterPayout(ports.chains))) {
     if (isStopped()) break;
     try {
@@ -120,8 +108,6 @@ export async function runWatcherPass(
   }
 }
 
-// ---------- Payments ----------
-
 type RecordedPayment = {
   txid: string;
   amount: string;
@@ -130,11 +116,6 @@ type RecordedPayment = {
   on_time: boolean;
 };
 
-/**
- * The chain's current list, each payment with the earliest time anyone saw
- * it: an earlier pass, this pass, or the provider. A payment the chain no
- * longer shows (replaced before it confirmed) is dropped.
- */
 function recordPayments(
   stored: { txid: string; first_seen_at: number }[],
   payments: ChainPayment[],
@@ -180,8 +161,6 @@ async function checkPayments(invoiceId: string, adapter: ChainAdapter, ports: Wa
   }
   const expiresAt = waitingSince + invoice.lifetime * 60 * 1000;
 
-  // Look before deciding expiry: a payment already there at the expiry
-  // check is on time, and a failed lookup must never expire an invoice.
   const listed = await adapter.getPayments(invoice.address);
   if (listed === undefined) return;
 
@@ -206,7 +185,6 @@ async function checkPayments(invoiceId: string, adapter: ChainAdapter, ports: Wa
     (paymentStatus === "waiting" || paymentStatus === "underpaid") &&
     now >= expiresAt
   ) {
-    //if expired keep the paid_amount
     newStatus = "expired";
     if (receivedAmount > 0n) outcome = "partially_paid";
   }
@@ -229,9 +207,6 @@ async function checkPayments(invoiceId: string, adapter: ChainAdapter, ports: Wa
   }
 }
 
-// ---------- Payout ----------
-
-/** What the invoice records when a checkpoint is saved; the old fields too, for the webhook and old readers. */
 function checkpointFields(next: PayoutCheckpoint, isSwap: boolean): Record<string, unknown> {
   const { transfers, platformFee, networkCost } = next.plan;
   return {
@@ -241,7 +216,6 @@ function checkpointFields(next: PayoutCheckpoint, isSwap: boolean): Record<strin
     transfers: storeTransfers(transfers, "pending"),
     platform_fee: platformFee.toString(),
     network_fee: networkCost.toString(),
-    // Swap: what the merchant gets is known only once the delivery is seen.
     received_amount: isSwap ? "0" : destinationAmount(transfers).toString(),
   };
 }
@@ -256,7 +230,6 @@ async function findPayoutInvoice(invoiceId: string) {
     .exec();
 }
 
-/** Paid in one coin, received in another: the money goes through a swap. */
 function isSwapInvoice(invoice: { crypto?: string | null; to_crypto?: string | null }): boolean {
   return Boolean(invoice.to_crypto) && invoice.to_crypto !== invoice.crypto;
 }
@@ -319,8 +292,6 @@ function merchantSlot(invoice: PayoutInvoice, ports: WatcherPorts): PayoutSlot {
     minimumAmount: acceptedPaymentAmount(invoice),
     checkEstimateFirst: false,
     savedAt: invoice.status === "processing" ? (invoice.timestamps?.processing ?? undefined) : undefined,
-    // A swap invoice's saved payout goes to the swap's deposit address, fixed
-    // when the quote was saved.
     saved: checkpoint && {
       checkpoint,
       destination: isSwap ? (swap?.deposit_address ?? "") : invoice.to_address,
@@ -366,7 +337,6 @@ function prefixed(prefix: string, fields: Record<string, unknown>): Record<strin
   return Object.fromEntries(Object.entries(fields).map(([field, value]) => [`${prefix}${field}`, value]));
 }
 
-/** Why a payout can't start, or what it needs: the deposit key and the fee rate. */
 async function payoutBasics(invoice: PayoutInvoice) {
   const nothingSent = `Nothing was sent: all funds are still at deposit address ${invoice.address}.`;
   const depositKey = depositKeyOf(invoice);
@@ -415,11 +385,8 @@ async function requestPayout(invoice: PayoutInvoice, slot: PayoutSlot, adapter: 
   });
 }
 
-// Each quote opens a deposit address at the provider; a payout that keeps
-// waiting (fee API down, gas wallet empty) must not open one every pass.
 const QUOTE_EVERY_MS = 5 * 60_000;
 
-/** A swap invoice's first payout: quote, then pay exactly the quoted amount into the swap. */
 async function startSwap(invoice: PayoutInvoice, slot: PayoutSlot, adapter: ChainAdapter, ports: WatcherPorts): Promise<void> {
   const now = ports.now();
   if (invoice.swap_quoted_at != null && now - invoice.swap_quoted_at < QUOTE_EVERY_MS) return;
@@ -479,8 +446,6 @@ async function recordPayoutStep(invoice: PayoutInvoice, step: PayoutStep, ports:
         await closeTooSmall(invoice, step.reason, now);
         return true;
       }
-      // Nothing was sent: the money stays at the deposit, marked, and the
-      // payout is tried again each pass (more money may arrive).
       if (step.kind === "too_small") {
         await Invoice.updateOne(
           { ...open, outcome: { $ne: "too_small_to_forward" } },
@@ -508,7 +473,6 @@ async function recordPayoutStep(invoice: PayoutInvoice, step: PayoutStep, ports:
       }
       if (!step.intoSwap) changes.received_amount = destinationAmount(step.transfers).toString();
       if (invoice.outcome === "too_small_to_forward") changes.outcome = "";
-      // The coins reached the swap; its delivery completes the invoice.
       const to = step.intoSwap ? "processing" : "completed";
       const updated = await updatePayingOut(invoice, to, changes, now);
       if (updated) {
@@ -547,13 +511,6 @@ async function recordPayoutStep(invoice: PayoutInvoice, step: PayoutStep, ports:
   }
 }
 
-/**
- * Ends an invoice whose money is too small to forward (spec story 58): it
- * stays at the deposit, marked, and the invoice is handed to the 7-day
- * closed-invoice watch, which forwards it together with any money that
- * arrives in time. Retrying it as a merchant payout every pass never ended.
- * The outcome rides on the status event, as with "expired, partially paid".
- */
 async function closeTooSmall(invoice: PayoutInvoice, reason: string, now: number): Promise<void> {
   const until = watchUntil(now);
   const received = totalOf(invoice.payments ?? []);
@@ -571,11 +528,6 @@ async function closeTooSmall(invoice: PayoutInvoice, reason: string, now: number
   if (moved !== undefined) console.warn("Too small to forward; invoice closed:", invoice.invoice_id);
 }
 
-/**
- * Applies `set` to a paying-out invoice and moves it to `to`. The status
- * read earlier may be stale (saving a checkpoint moves it to processing), so
- * each paying-out status is tried, the one read first.
- */
 async function updatePayingOut(
   invoice: PayoutInvoice,
   to: "processing" | "completed" | "failed",
@@ -587,13 +539,6 @@ async function updatePayingOut(
   return moved !== undefined;
 }
 
-// ---------- Following a swap ----------
-
-/**
- * Moves a swap invoice on from the provider's status, once the deposit
- * reached the swap. Completed only when the provider reports success and the
- * receive coin's chain shows the delivery at the merchant's address.
- */
 async function followMerchantSwap(invoiceId: string, ports: WatcherPorts): Promise<void> {
   const invoice = await Invoice.findOne({ invoice_id: invoiceId, status: "processing", "swap.deposit_address": { $gt: "" } })
     .select("+tx.raw +swap.quote_response")
@@ -631,8 +576,6 @@ async function recordSwapStep(
       break;
 
     case "swap_refunded":
-      // The coins go back to refundTo. If that is the deposit, the 7-day
-      // watch sees them as new money and refund routing forwards them.
       set.review_reason = note(
         step.refundTo === invoice.address
           ? `Swap refunded: the provider sent ${step.refunded ?? "the"} ${coin} back to deposit address ${step.refundTo}. Refund routing forwards it (refund address, payout address, a swap to the receive coin, else held). Provider says: ${step.reason}`

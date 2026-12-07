@@ -5,14 +5,6 @@ import { promisify } from "node:util";
 import bitcore from "bitcore-lib";
 import litecore from "bitcore-lib-ltc";
 
-// A throwaway bitcoind or litecoind in regtest mode, in Docker, for the
-// payout tests. Never mainnet: the node makes its own chain and coins.
-//
-// The backend only knows mainnet addresses, and a regtest node prints the
-// same output scripts under other prefixes. Nothing here compares address
-// text: every lookup goes by output script (`raw(<hex>)` descriptors), and
-// the node is asked for its own spelling only when its wallet must pay one.
-
 const run = promisify(execFile);
 
 export type UtxoChain = "btc" | "ltc";
@@ -34,7 +26,6 @@ const NODES = {
   },
 } as const;
 
-/** Why these tests can't run here, or undefined when Docker answers. */
 export async function dockerUnavailable(): Promise<string | undefined> {
   try {
     await run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeout: 20_000 });
@@ -44,7 +35,6 @@ export async function dockerUnavailable(): Promise<string | undefined> {
   }
 }
 
-/** Exact base units from a node amount such as "0.00100000". */
 export function coinsToBaseUnits(text: string): bigint {
   const match = /^(\d+)(?:\.(\d{1,8}))?$/.exec(text);
   if (!match) throw new Error(`not a node amount: ${text}`);
@@ -55,8 +45,7 @@ export function baseUnitsToCoins(units: bigint): string {
   return `${units / 100_000_000n}.${(units % 100_000_000n).toString().padStart(8, "0")}`;
 }
 
-// The node prints amounts as JSON numbers with 8 decimals. Keeping their
-// source text means no amount ever passes through a float.
+// WHY: keep the source text of node amounts: a float would round them.
 function parseNodeJson(text: string): unknown {
   return JSON.parse(text, (_key, value, context?: { source?: string }) =>
     typeof value === "number" && context?.source?.includes(".") ? context.source : value,
@@ -79,7 +68,6 @@ export async function startRegtestNode(chain: UtxoChain) {
   const lib = spec.lib;
   const livenet = lib.Networks.livenet;
 
-  // Left behind by a run that was killed before its cleanup.
   await run("docker", ["rm", "-f", spec.container]).catch(() => undefined);
 
   const password = randomBytes(16).toString("hex");
@@ -95,14 +83,12 @@ export async function startRegtestNode(chain: UtxoChain) {
       "-server=1",
       "-txindex=1",
       "-rpcbind=0.0.0.0",
-      // Docker's port mapping makes the test process look non-local to the node.
       "-rpcallowip=0.0.0.0/0",
       "-rpcuser=merchanttest",
       `-rpcpassword=${password}`,
       `-rpcport=${spec.rpcPort}`,
       "-fallbackfee=0.0001",
-      // Regtest relays non-standard transactions by default; mainnet doesn't.
-      // Turned off so dust and standardness are judged as on mainnet.
+      // WHY: regtest relays non-standard transactions by default; off, so dust and standardness are judged as on mainnet.
       "-acceptnonstdtxn=0",
     ],
     { timeout: 300_000 },
@@ -149,7 +135,6 @@ export async function startRegtestNode(chain: UtxoChain) {
 
     await rpc("createwallet", ["funder"]);
     const funderAddress: string = await rpc("getnewaddress", [], "funder");
-    // Coinbase outputs are spendable after 100 blocks.
     await rpc("generatetoaddress", [101, funderAddress]);
 
     const scriptHex = (mainnetAddress: string) =>
@@ -162,10 +147,8 @@ export async function startRegtestNode(chain: UtxoChain) {
       stop,
       scriptHex,
 
-      /** The mainnet spelling of an output script, or undefined for one with no address. */
       mainnetAddress(scriptHexText: string): string | undefined {
         try {
-          // bitcore takes a network here (and answers false for no address); its types don't say so.
           const script = new lib.Script(scriptHexText) as unknown as { toAddress(network: unknown): { toString(): string } | false };
           const address = script.toAddress(livenet);
           return address ? address.toString() : undefined;
@@ -178,7 +161,6 @@ export async function startRegtestNode(chain: UtxoChain) {
         await rpc("generatetoaddress", [blocks, funderAddress]);
       },
 
-      /** The funder wallet pays `units` to the output script of a mainnet address. Returns the txid. */
       async pay(mainnetAddress: string, units: bigint): Promise<string> {
         const decoded = await rpc<{ address?: string; addresses?: string[] }>("decodescript", [scriptHex(mainnetAddress)]);
         const nodeAddress = decoded.address ?? decoded.addresses?.[0];
@@ -186,7 +168,6 @@ export async function startRegtestNode(chain: UtxoChain) {
         return await rpc<string>("sendtoaddress", [nodeAddress, baseUnitsToCoins(units)], "funder");
       },
 
-      /** What the output script of `mainnetAddress` holds in confirmed, unspent outputs. */
       async balance(mainnetAddress: string): Promise<bigint> {
         const scan = await rpc<{ total_amount: string }>("scantxoutset", ["start", [`raw(${scriptHex(mainnetAddress)})`]]);
         return coinsToBaseUnits(scan.total_amount);
@@ -196,7 +177,6 @@ export async function startRegtestNode(chain: UtxoChain) {
         return await rpc<string[]>("getrawmempool");
       },
 
-      /** The fee a mempool transaction pays, as the node computes it. */
       async mempoolFee(txid: string): Promise<bigint> {
         const entry = await rpc<{ fees: { base: string } }>("getmempoolentry", [txid]);
         return coinsToBaseUnits(entry.fees.base);

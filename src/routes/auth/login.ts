@@ -11,7 +11,6 @@ export const loginRouter = Router();
 
 const loginSchema = z.object({
   accountNumber: z.string(),
-  //   turnstileToken: z.string().min(1).max(2048),
 });
 
 loginRouter.post("/", authRateLimit, async (req, res) => {
@@ -49,7 +48,6 @@ loginRouter.post("/", authRateLimit, async (req, res) => {
 
   const { user_id, totp_enabled } = user;
 
-  // Without TOTP the account number alone would be the only secret.
   if (!totp_enabled) {
     return res.status(409).json({
       error: {
@@ -86,8 +84,6 @@ const recoveryLoginSchema = z.object({
   signature: z.string().min(1).max(200),
 });
 
-// First login, before TOTP exists: the merchant's browser signs the challenge
-// with the key from the 12 words. The session it gives can only set up TOTP.
 loginRouter.post("/recovery", authRateLimit, async (req, res) => {
   res.set("Cache-Control", "no-store");
   const parsed = recoveryLoginSchema.safeParse(req.body);

@@ -17,11 +17,6 @@ import { WalletContractV5R1 } from "@ton/ton";
 
 import { fakeAppEnv } from "../helpers/fake-env.js";
 
-// The TON chain adapter, end to end on @ton/sandbox: the real TVM with the
-// real W5 wallet code. The adapter's toncenter calls are answered from the
-// emulator in the toncenter v2 shapes the adapter reads. No database, no
-// network.
-
 Object.assign(process.env, fakeAppEnv());
 
 const { createTonAdapter } = await import("../../src/chains/ton.js");
@@ -30,8 +25,6 @@ type Adapter = ReturnType<typeof createTonAdapter>;
 type Request = Parameters<Adapter["payout"]>[0];
 type Checkpoint = NonNullable<Request["checkpoint"]>;
 type TonApi = NonNullable<Parameters<typeof createTonAdapter>[0]["api"]>;
-
-// ---------- the emulator, behind a toncenter-shaped API ----------
 
 const chain = await Blockchain.create();
 chain.now = Math.floor(Date.now() / 1000);
@@ -48,7 +41,6 @@ function toBoc(tx: Transaction) {
 
 const W5_CODE_HASH = WalletContractV5R1.create({ workchain: 0, publicKey: Buffer.alloc(32) }).init.code.hash();
 
-/** Options a test can turn on to make the API misbehave. */
 const api = {
   sendFails: false,
   listingLimit: Infinity,
@@ -63,7 +55,7 @@ const emulatorApi: TonApi = async (method, request) => {
       history.push(...result.transactions);
       return {};
     } catch {
-      return undefined; // the wallet refused it, e.g. a used seqno
+      return undefined;
     }
   }
   if (address === undefined) throw new Error(`no address for ${method}`);
@@ -109,7 +101,6 @@ async function newWallet() {
   return { contract, secretKey: keyPair.secretKey, address: contract.address };
 }
 
-/** A W5 wallet that is already deployed, like a merchant's. */
 async function deployedWallet() {
   const wallet = await newWallet();
   await pay(wallet.address, toNano("1"));
@@ -134,7 +125,6 @@ const platform = await deployedWallet();
 const ton = createTonAdapter({ platformAddress: text(platform.address), api: emulatorApi });
 const FEE_RATE = parseFeeRate("0.05")!;
 
-/** A funded deposit made by the adapter, and a payout request for it. */
 async function fundedDeposit(funded: bigint, destination: Address, fields: Partial<Request> = {}) {
   const deposit = await ton.newDeposit();
   await pay(Address.parse(deposit.address), funded);
@@ -165,7 +155,6 @@ async function fundedDeposit(funded: bigint, destination: Address, fields: Parti
   };
 }
 
-/** The transactions in which `receiver` was credited by a message from `from`. */
 function creditsFrom(from: Address, receiver: Address) {
   return history.filter(
     (tx) =>
@@ -175,14 +164,10 @@ function creditsFrom(from: Address, receiver: Address) {
   );
 }
 
-// 3 TON at 5% with the 0.005 TON fee budget:
-// fee = 0.15 TON, merchant = 3 − 0.15 − 0.005 = 2.845 TON
 const FUNDED = toNano("3");
 const MERCHANT_AMOUNT = 2_845_000_000n;
 const PLATFORM_FEE = 150_000_000n;
 const NETWORK_COST = 5_000_000n;
-
-// ---------- tests ----------
 
 describe("TON deposits", () => {
   it("makes a non-bounceable deposit address whose sealed key the adapter can spend from", async () => {
@@ -268,7 +253,6 @@ describe("a TON payout through the adapter", () => {
 
   it("charges the fee only on the part that has not paid it yet (a refunded swap's money)", async () => {
     const refund = await deployedWallet();
-    // 5% of (3 − 2) TON = 0.05 TON; the receiver gets 3 − 0.05 − 0.005 TON.
     const d = await fundedDeposit(FUNDED, refund.address, { destinationKind: "refund_route", split: payoutSplit({ feeRate: FEE_RATE, feeExempt: toNano("2") }) });
 
     await ton.payout(d.request());
@@ -355,7 +339,7 @@ describe("a TON payout through the adapter", () => {
     } finally {
       api.sendFails = false;
     }
-    chain.now! += 400; // past valid_until (300 s) and the 60 s margin
+    chain.now! += 400;
 
     const rebuilt = await ton.payout(d.request(d.saved[0]));
 
@@ -391,7 +375,6 @@ describe("a TON payout through the adapter", () => {
   });
 
   it("stops, saying where the money is, when the merchant address is not a wallet", async () => {
-    // Code: THROW 36. A contract, not a wallet: funds sent there could be locked.
     const failing = { code: beginCell().storeUint(0xf224, 16).endCell(), data: new Cell() };
     const failingAddress = contractAddress(0, failing);
     const deployed = await payer.send({ to: failingAddress, value: toNano("1"), bounce: false, init: failing });
@@ -413,16 +396,11 @@ describe("a TON payout through the adapter", () => {
     const d = await fundedDeposit(FUNDED, merchant.address);
     await ton.payout(d.request());
     assert.equal((await ton.payout(d.request(d.saved[0]))).status, "paid");
-    // Late money after the merchant payout. The deposit wallet is deployed
-    // now, so receiving runs its code, and the compute fee comes out of the
-    // balance: it holds less than the 1 TON credited, far more than 75
-    // nanoton less. A refund route asks for any amount, so it still pays.
     await pay(d.deposit, toNano("1"));
     const held = await balanceOf(d.deposit);
     assert.ok(held < toNano("1") - 75n, `held ${held}`);
     const listed = await ton.getPayments(d.depositText);
     assert.ok(listed?.some((p) => p.amount === toNano("1")), "the payment is listed at what was credited");
-    // F1 on what the deposit holds: fee = ceil(held × 5%), network cost 0.005 TON.
     const refundAmount = held - (held * 5n + 99n) / 100n - NETWORK_COST;
     const routeSaved: Checkpoint[] = [];
     const route = (checkpoint?: Checkpoint): Request => ({

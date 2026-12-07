@@ -4,11 +4,7 @@ import { describe, it } from "node:test";
 import type { TronApi } from "../../../src/chains/tron-api.js";
 import { estimateTronTokenNetworkCost } from "../../../src/transactions/tron.js";
 
-// The charge rule of fix ticket F at a fake Tron API port: the simulated
-// energy at its price (no headroom), the bandwidth only where the account's
-// free allowance does not cover a whole transaction, and the activation.
-// Mainnet's prices (read 2026-11-18): 100 sun per energy, 1,000 sun per byte,
-// activation 0.1 + 1 TRX. At a price of 1 USDT per TRX, a token unit is a sun.
+// DECISION: the merchant is charged the estimated burn only, without the energy headroom (fix ticket F, owner option A).
 
 const PLATFORM = "TVzYu8aczxtWAF2JmcEZEUapsYqtUWDU1p";
 const USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
@@ -55,7 +51,6 @@ describe("Tron charge", () => {
     const free = await estimate(5_000);
     const oneFits = (await estimate(600))! - free!;
     const noneFits = (await estimate(0))! - free!;
-    // Mainnet's 600 free bytes cover the first transfer only.
     assert.ok(oneFits > 200_000n && oneFits < 500_000n, `one transfer's bytes at 1,000 sun: ${oneFits}`);
     assert.equal(noneFits, 2n * oneFits);
   });

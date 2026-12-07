@@ -7,14 +7,9 @@ import type { Db } from "mongodb";
 import { computeBlindIndex } from "../../src/security/blind-index.js";
 import { postJson, startTestApp } from "../helpers/http-app.js";
 
-// Payer-pays mode through the merchant API and the payer's page: the payer
-// is asked for the invoice amount plus the platform fee plus the estimated
-// network cost, so the merchant gets the invoice amount.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 const BTC_ADDRESS = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
 const TON_ADDRESS = "UQA041P-aOeHTPWoEkr1y6dUDNMGFp9K1AORUeMYF0p2ycC_";
-const PRICES: Record<string, string> = { btc: "50000", ton: "5" }; // USD per coin
+const PRICES: Record<string, string> = { btc: "50000", ton: "5" };
 
 type Estimate = bigint | "unsupported" | undefined;
 let estimates: Record<string, Estimate>;
@@ -79,7 +74,7 @@ describe("creating a fixed-coin invoice", () => {
     const response = await createInvoice(m.apiKey, { crypto: "btc", to_crypto: "btc" });
 
     assert.equal(response.status, 201);
-    assert.equal(response.body.data.amount, "50000"); // $25 at $50,000/BTC
+    assert.equal(response.body.data.amount, "50000");
     assert.equal(response.body.data.askedAmount, "50000");
     assert.equal(response.body.data.feePaidByPayer, false);
     const invoice = await invoiceInDb(response.body.data.invoiceId);
@@ -94,7 +89,6 @@ describe("creating a fixed-coin invoice", () => {
     const response = await createInvoice(m.apiKey, { crypto: "btc", to_crypto: "btc", fee_paid_by_payer: true });
 
     assert.equal(response.status, 201);
-    // (50,000 + 2,440) / 0.95 = 55,200 exactly; fee 2,760; 55,200 − 2,760 − 2,440 = 50,000
     assert.equal(response.body.data.amount, "50000");
     assert.equal(response.body.data.askedAmount, "55200");
     assert.equal(response.body.data.feePaidByPayer, true);
@@ -111,7 +105,7 @@ describe("creating a fixed-coin invoice", () => {
     const response = await createInvoice(m.apiKey, { crypto: "btc", to_crypto: "btc", fee_paid_by_payer: true });
 
     assert.equal(response.status, 201);
-    assert.equal(response.body.data.askedAmount, "52440"); // 50,000 + 2,440
+    assert.equal(response.body.data.askedAmount, "52440");
   });
 
   it("is refused with 409 for a coin with no network-cost estimate, and creates nothing", async () => {
@@ -179,7 +173,6 @@ describe("a merchant's-list invoice in payer-pays mode", () => {
     const choice = await postJson(`${baseUrl}/pay/${invoiceId}/choose`, { crypto: "ton" });
 
     assert.equal(choice.status, 200);
-    // $25 at $5/TON = 5 TON; (5 + 0.005) / 0.95 = 5.268421052… → 5,268,421,053 nanoton
     assert.equal(choice.body.data.payment.amount, "5268421053");
     const invoice = await invoiceInDb(invoiceId);
     assert.equal(invoice?.amount, "5000000000");
@@ -210,7 +203,6 @@ describe("a merchant's-list invoice in payer-pays mode", () => {
 
     const choice = await postJson(`${baseUrl}/pay/${invoiceId}/choose`, { crypto: "ton" });
 
-    // Still 5%: (5 + 0.005) / 0.95 → 5,268,421,053 nanoton, not the 1% amount.
     assert.equal(choice.body.data.payment.amount, "5268421053");
   });
 

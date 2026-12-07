@@ -7,11 +7,6 @@ import { after, before, describe, it } from "node:test";
 
 import { createMoneroRpc, digestAuthorization } from "../../src/chains/monero-rpc.js";
 
-// The monero-wallet-rpc / monerod JSON-RPC client. Digest auth is what
-// monero-wallet-rpc asks for when it runs with --rpc-login; fetch has none.
-// The regtest suite (tests/chains/monero/xmr-payouts.test.ts) runs it against
-// a real wallet started with --rpc-login.
-
 const md5 = (text: string) => createHash("md5").update(text).digest("hex");
 
 describe("digest authorization", () => {
@@ -32,10 +27,6 @@ describe("digest authorization", () => {
   });
 });
 
-// A server that asks for digest auth the way monero-wallet-rpc (epee) does:
-// one 401 carrying two challenges (MD5-sess and MD5), and a nonce that
-// belongs to the TCP connection it was issued on. A retry on another
-// connection is "stale" (seen on the real wallet, v0.18.5.4).
 let server: Server;
 let url: string;
 const nonces = new WeakMap<object, string>();

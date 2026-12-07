@@ -13,25 +13,13 @@ import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
 import { PAYER_PAYS_TOKEN_TRANSFER_GAS, TOKEN_AMOUNT_CALLDATA_SLACK, TOKEN_GAS_MARGIN } from "../../../src/transactions/evm.js";
 import { blockbookShim, dockerUnavailable, NODE_GAS_PRICE, startAnvil, type AnvilNode } from "./anvil.js";
 
-// Spec seam 3 for the EVM chains: the real native and token adapters pay out
-// from a deposit on a throwaway anvil node (Docker), chain id 1 for Ethereum
-// and 56 for BNB Smart Chain. Never mainnet. The token is a test ERC-20 put
-// at the real contract address with anvil_setCode. Every amount is read
-// back from the node.
-//
-// The suggested gas price is pinned at 1 gwei at the RPC wrapper (anvil's
-// own suggestion follows what recent transactions paid, so it drifts within
-// a run); the node accepts it because its base fee is 0. With no base fee to
-// rise, the adapter pays exactly the suggestion. A native transfer uses
-// 21,000 gas; each token transfer gets the node's eth_estimateGas plus
-// TOKEN_GAS_MARGIN, and the merchant is charged the estimate only.
+// WHY: the suggested gas price is pinned at 1 gwei at the RPC wrapper: anvil's own suggestion drifts within a run.
 
 const skipReason = await dockerUnavailable();
 if (skipReason !== undefined) console.warn(skipReason);
 
 const FIVE_PERCENT = parseFeeRate("0.05")!;
 const GAS_PRICE = NODE_GAS_PRICE;
-// What the code before fix ticket F charged per token payout, for the measured comparison.
 const OLD_GAS_PRICE = (NODE_GAS_PRICE * 125n) / 100n;
 const OLD_TOKEN_CHARGE = OLD_GAS_PRICE * (100_000n * 2n + 21_000n);
 const SWEEP_GAS = 21_000n;
@@ -45,7 +33,7 @@ const CHAINS = [
     chainId: 1,
     native: "eth",
     token: "usdteth",
-    // Ethereum USDT's transfer returns nothing; the test token copies that.
+    // WHY: Ethereum USDT's transfer returns nothing; the test token copies that.
     noReturn: true,
     nativeUsd: "3000",
     gasPurpose: "ethereum-gas-wallet-key",
@@ -67,7 +55,6 @@ function show(result: PayoutResult): string {
 
 const newAddress = () => Wallet.createRandom().address;
 
-/** Passes every call through except the pinned gas price, and counts the broadcasts. */
 function countingRpc(inner: EvmRpc) {
   const sent: string[] = [];
   const rpc: EvmRpc = {
@@ -85,7 +72,6 @@ for (const spec of CHAINS) {
   const decimals = BigInt(tokenFacts.decimal);
   const oneToken = 10n ** decimals;
 
-  /** The gas wallet's spend in token units at the test prices, rounded up. */
   const reimbursement = (wei: bigint) =>
     ceilDivide(wei * BigInt(spec.nativeUsd) * oneToken, 10n ** 18n);
 
@@ -108,7 +94,6 @@ for (const spec of CHAINS) {
       await node?.stop();
     });
 
-    /** Fresh platform and gas wallets, so balances start at 0. */
     async function freshAdapters(options: { gasWalletKey?: boolean } = {}) {
       platform = newAddress();
       gasWallet = Wallet.createRandom() as unknown as Wallet;
@@ -127,7 +112,6 @@ for (const spec of CHAINS) {
       });
     }
 
-    /** A deposit holding `amount` (native coin, or the token), and a request builder. */
     async function fundedDeposit(adapter: ChainAdapter, amount: bigint, fields: Partial<PayoutRequest> = {}) {
       const deposit = await adapter.newDeposit();
       if (adapter === native) await node.pay(deposit.address, amount);
@@ -152,7 +136,6 @@ for (const spec of CHAINS) {
       return { deposit, saved, request, destination: fixed.destination };
     }
 
-    /** Calls payout until it is paid (anvil mines each broadcast at once). */
     async function payUntilPaid(adapter: ChainAdapter, request: () => PayoutRequest): Promise<PayoutResult & { status: "paid" }> {
       for (let round = 0; round < 5; round += 1) {
         const result = await adapter.payout(request());
@@ -163,8 +146,6 @@ for (const spec of CHAINS) {
     }
 
     const tokens = (owner: string) => node.tokenBalance(tokenFacts.contract_address, owner);
-
-    // ---------- Payments ----------
 
     it("lists a native payment with its amount, confirmations and block time", async () => {
       await freshAdapters();
@@ -189,8 +170,6 @@ for (const spec of CHAINS) {
 
       assert.deepEqual(payments?.map((p) => [p.txid, p.amount, p.confirmations]), [[txid, 7n * oneToken, 4]]);
     });
-
-    // ---------- Native coin ----------
 
     it("pays the native coin at 5%: exact shares to merchant and platform, the deposit emptied", async () => {
       await freshAdapters();
@@ -343,17 +322,9 @@ for (const spec of CHAINS) {
       assert.equal(await node.balance(platform), asked - invoiceAmount - estimate!);
     });
 
-    // ---------- Tokens ----------
-
-    /** The node's own gas estimate for a token transfer from the deposit. */
     const estimateTransfer = async (from: string, to: string, amount: bigint) =>
       BigInt(await node.rpc<string>("eth_estimateGas", [{ from, to: tokenFacts.contract_address, data: transferData(to, amount) }]));
 
-    /**
-     * What a token payout is expected to do: the rule of fix ticket F spelled
-     * out from the node's own estimates (made before the payout, as the
-     * adapter does). `depositGas`: native coin already at the deposit.
-     */
     async function expectedTokenPayout(
       d: { deposit: { address: string }; destination: string },
       received: bigint,
@@ -409,7 +380,7 @@ for (const spec of CHAINS) {
       assert.equal(left, want.topUp - transfersGas - (await node.gasCost(sweepTx)) - want.sweep);
       assert.ok(left < GAS_PRICE * SWEEP_GAS, `the deposit keeps less than a sweep would cost (${left})`);
 
-      // The merchant pays the estimate, never the margin.
+      // DECISION: the merchant pays the gas estimate, never the margin (fix ticket F, owner option A).
       const realSpend = topUpGas + transfersGas;
       assert.ok(want.charged >= realSpend, `charged ${want.charged} covers the real ${realSpend}`);
       assert.ok(want.charged - realSpend <= 2n * TOKEN_GAS_MARGIN * GAS_PRICE);
@@ -521,18 +492,15 @@ for (const spec of CHAINS) {
       const gasNonce = await node.nonce(gasWallet.address);
       const want = await expectedTokenPayout(d, 100n * oneToken, FIVE_PERCENT);
 
-      // Checkpoint 1: the top-up, the token transfers and the sweep are signed, nothing sent.
       await assert.rejects(token.payout(d.request(undefined)), /process killed/);
       assert.equal(saved.length, 1);
       assert.equal(rpc.sent.length, sentBefore, "nothing was broadcast before the first crash");
       assert.equal(await node.nonce(gasWallet.address), gasNonce);
 
-      // The re-run sends the saved top-up.
       assert.equal((await token.payout(again())).status, "pending");
       assert.equal(rpc.sent.length - sentBefore, 1);
       assert.ok(await node.isMined(saved[0]!.plan.transfers[0]!.txid));
 
-      // Checkpoint 2 (top-up landed): crash before the token transfers go out.
       await assert.rejects(token.payout(again()), /process killed/);
       assert.equal(saved.length, 2);
       assert.equal(rpc.sent.length - sentBefore, 1, "nothing was broadcast before the second crash");
@@ -562,14 +530,11 @@ for (const spec of CHAINS) {
           return true;
         },
       });
-      // The merchant holds the token when the payout is planned: the cheap case.
       await node.payToken(tokenFacts.contract_address, d.destination, 1n);
       const want = await expectedTokenPayout(d, 100n * oneToken, FIVE_PERCENT);
       await assert.rejects(token.payout(d.request(undefined)), /process killed/);
       crash = false;
 
-      // Then the merchant moves it out: its balance slot goes back to zero, and
-      // the saved transfer now costs a fresh storage slot (about 17,000 gas more).
       await node.rpc("anvil_impersonateAccount", [d.destination]);
       await node.setBalance(d.destination, 10n ** 18n);
       const moveOut = await node.rpc<string>("eth_sendTransaction", [
@@ -605,7 +570,6 @@ for (const spec of CHAINS) {
       const want = await expectedTokenPayout(d, 100n * oneToken, FIVE_PERCENT);
       await assert.rejects(token.payout(d.request(undefined)), /process killed/);
       crash = false;
-      // Another payout's top-up takes the saved nonce first.
       const gasWalletOnNode = new Wallet(gasWallet.privateKey);
       const raw = await gasWalletOnNode.signTransaction({
         type: 0, chainId: spec.chainId, nonce: Number(await node.nonce(gasWallet.address)), gasPrice: GAS_PRICE, gasLimit: 21_000n, to: newAddress(), value: 1n,
@@ -613,8 +577,6 @@ for (const spec of CHAINS) {
       await node.rpc("eth_sendRawTransaction", [raw]);
       const again = (): PayoutRequest => ({ ...d.request(undefined), checkpoint: saved.at(-1) });
 
-      // Until the nonce was taken lostAfterBlocks ago, the saved top-up might be
-      // the one that took it (a receipt not readable yet): nothing is rebuilt.
       assert.equal((await token.payout(again())).status, "pending");
       assert.equal(saved.length, 1, "no top-up rebuilt while the nonce was used only recently");
       await node.mine(Number(EVM_CHAINS[spec.name].lostAfterBlocks));

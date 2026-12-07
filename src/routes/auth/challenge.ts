@@ -7,8 +7,6 @@ import { authRateLimit } from "../../middleware/auth-rate-limit.js";
 
 export const challengeRouter = Router();
 
-// The merchant names themselves by account number (first login), or by the
-// public key from their 12 words (recovery, when the number may be lost).
 const challengeSchema = z.union([
   z.object({ accountNumber: z.string().max(64) }),
   z.object({ recoveryPublicKey: z.string().min(1).max(100) }),

@@ -10,7 +10,6 @@ const MINIMUMS = new Map<string, bigint>(
   }),
 );
 
-/** The least an invoice may ask the payer for in `asset`, in its smallest units (spec story 42). */
 export function minInvoiceAmount(asset: AssetId): bigint {
   return MINIMUMS.get(asset)!;
 }

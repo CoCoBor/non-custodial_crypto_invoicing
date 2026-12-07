@@ -11,13 +11,6 @@ import { connectToMongoDb, disconnectFromMongoDB } from "../../src/infrastructur
 import { runWatcherPass, type WatcherPorts } from "../../src/invoice/invoice.watcher.js";
 import { createSwapProvider } from "../../src/swap/registry.js";
 
-// Swap mode with XMR on either side, in a watcher pass. The swap port is the
-// real one (router, Exolix and NEAR adapters); only their HTTP is faked, with
-// the Exolix replies in tests/fixtures/exolix/. The chains are faked at their
-// adapters: like the real xmr adapter, the XMR one sees only addresses of the
-// platform wallet (the invoice's subaddress), never a merchant's.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test.
-
 const NOW = Date.parse("2026-11-18T12:00:00Z");
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -36,12 +29,9 @@ const DELIVERY = "a7b9c3d1e5f70819a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708
 const COST: Partial<Record<AssetId, bigint>> = { xmr: 1_000_000_000n, btc: 1_000n };
 const PLATFORM: Partial<Record<AssetId, string>> = { xmr: "platform-xmr", btc: "platform-btc" };
 
-// F1 at 5% on 1.58 XMR with a 0.001 XMR cost: 0.079 XMR to the platform,
-// exactly 1.5 XMR into the swap (the amount in the recorded rate).
 const XMR_PAID = 1_580_000_000_000n;
 const XMR_FEE = 79_000_000_000n;
 const XMR_INTO_SWAP = 1_500_000_000_000n;
-// And 100,000 sat with a 1,000 sat cost: 94,000 sat into the swap.
 const BTC_PAID = 100_000n;
 const BTC_INTO_SWAP = 94_000n;
 
@@ -65,7 +55,6 @@ after(async () => {
 
 const raw = (path: string): string => readFileSync(new URL(`../fixtures/${path}`, import.meta.url), "utf8");
 
-/** Exolix (and NEAR) over a faked fetch. Transactions are answered from `transactions`, by id. */
 function fakeProviders() {
   const calls: { method: string; url: string }[] = [];
   const transactions = new Map<string, string>();
@@ -89,7 +78,6 @@ function fakeProviders() {
     replies,
     exolixCalls: () => calls.filter((c) => c.url.startsWith("https://exolix.com/")).map((c) => `${c.method} ${new URL(c.url).pathname}`),
     nearCalls: () => calls.filter((c) => c.url.startsWith("https://1click.chaindefuser.com/")),
-    /** Exolix's transaction now: its create reply with another status, and a delivery once it sends. */
     setTransaction(text: string) {
       transactions.set(SWAP_ID, text);
       transactions.set("exo9f8e7d6c5b4a", text);
@@ -106,12 +94,6 @@ const withStatus = (text: string, status: string, hashOut?: string) => {
   return out;
 };
 
-/**
- * Chains that sweep every confirmed, unspent payment at a deposit with F1
- * and the asset's network cost, save before sending, and send a saved
- * payout once. getPayments of an XMR address outside the platform wallet is
- * undefined, as the real adapter answers.
- */
 function fakeChains() {
   const ledger = new Map<string, ChainPayment[]>();
   const spent = new Set<string>();
@@ -155,7 +137,6 @@ function fakeChains() {
         const plan = {
           transfers: [
             { kind: request.destinationKind, to: request.destination, amount: split.merchantAmount, txid },
-            // Like the real adapters: no platform transfer when no fee is due.
             ...(split.platformFee > 0n ? [{ kind: "platform_fee" as const, to: PLATFORM[asset]!, amount: split.platformFee, txid }] : []),
           ],
           platformFee: split.platformFee,
@@ -177,7 +158,6 @@ function fakeChains() {
       usdceth: chain("usdceth", (a) => a.startsWith("0x")),
     },
     broadcasts,
-    /** A confirmed payment to `address` (a payer, a refund, or a provider's delivery). */
     pay(address: string, txid: string, amount: bigint, confirmations = 1) {
       const others = (ledger.get(address) ?? []).filter((p) => p.txid !== txid);
       ledger.set(address, [...others, { txid, amount, confirmations, seenAt: NOW }]);
@@ -215,7 +195,6 @@ async function merchant(fields: { payout?: Record<string, string>; refund?: Reco
   return userId;
 }
 
-/** A confirmed swap-mode invoice: the next pass pays it into a swap. */
 async function confirmedSwapInvoice(userId: string, fields: { crypto: AssetId; to_crypto: AssetId; to_address: string; address: string; paid: bigint } & Record<string, unknown>) {
   const invoiceId = randomUUID();
   invoiceIds.push(invoiceId);
@@ -286,7 +265,7 @@ describe("XMR paid, swapped by Exolix into USDT on Tron", () => {
     const invoiceId = await xmrToUsdtInvoice(t);
     t.http.setTransaction(t.http.replies.create);
     await t.pass();
-    await t.pass(); // the deposit transfer is proven
+    await t.pass();
 
     let invoice = await invoiceNow(invoiceId);
     assert.equal(invoice?.status, "processing");
@@ -311,7 +290,7 @@ describe("XMR paid, swapped by Exolix into USDT on Tron", () => {
   });
 
   it("sends nothing when Exolix's rate loses more than the merchant's max loss against our own price", async () => {
-    const t = setUp({ xmr: "510", usdttrx: "1" }); // 1.5 XMR = 765 USDT; Exolix gives 752.17 (168 bps less)
+    const t = setUp({ xmr: "510", usdttrx: "1" });
     const invoiceId = await xmrToUsdtInvoice(t);
 
     await t.pass();
@@ -338,14 +317,12 @@ describe("XMR paid, swapped by Exolix into USDT on Tron", () => {
     assert.match(invoice?.swap?.refund_reason ?? "", /slippage limit/);
     assert.equal(invoice?.watch_until, t.now() + 7 * 24 * HOUR);
 
-    // The refund lands at the invoice's subaddress: routing forwards it.
     t.chain.pay(XMR_INVOICE, "exolix-refund", 1_499_000_000_000n);
     await t.pass();
     await t.pass();
     await t.pass();
 
-    // 1.499 XMR, whose fee was taken before the swap (Exolix names no refunded
-    // amount; the 1.5 XMR sent in counts): 0.001 network cost, the rest to the merchant.
+    // DECISION: fee charged once (owner, 2026-11-19): the refunded 1.5 XMR already paid it; only the network cost comes off.
     assert.deepEqual(t.chain.broadcasts.at(-1), { asset: "xmr", from: XMR_INVOICE, to: XMR_MERCHANT_REFUND, amount: 1_498_000_000_000n });
     invoice = await invoiceNow(invoiceId);
     assert.deepEqual(transfersOf(invoice, 1), [["refund_route", XMR_MERCHANT_REFUND, "1498000000000", "confirmed"]]);

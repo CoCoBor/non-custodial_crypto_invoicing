@@ -7,14 +7,6 @@ import cryptos from "../../src/storage/cryptos.json" with { type: "json" };
 import { createNearIntentsSwap, nearAssetId } from "../../src/swap/near.js";
 import type { SwapRequest } from "../../src/swap/swap-port.js";
 
-// The NEAR Intents 1Click adapter, tested by parsing replies (no network).
-// Recorded 2026-11-18 with no JWT and no funds: tokens.json (GET /v0/tokens),
-// quote-dry-btc-usdceth.json (one dry quote), quote-400-too-low.json and
-// quote-400-recipient.json (dry quotes that were refused). Built from the
-// recorded dry reply plus the fields the OpenAPI spec
-// (https://1click.chaindefuser.com/docs/v0/openapi.yaml) says a real quote and
-// a status reply carry: quote-built-*.json and status-built-*.json.
-
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`../fixtures/near/${name}`, import.meta.url), "utf8"));
 

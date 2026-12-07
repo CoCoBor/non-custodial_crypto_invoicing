@@ -1,12 +1,7 @@
-// Creates the Solana gas wallet. Run once:
-//   npx tsx src/scripts/create-sol-gas-wallet.ts
-// It prints the wallet address (send it a little SOL) and the sealed key
-// line for .env. The raw private key is never printed.
 import { env } from "../config/env.js";
 import { generateSolGasWallet } from "../crypto/sol.js";
 
 if (env.solGasWalletKey !== undefined) {
-  // Replacing the key would lose access to the SOL in the current wallet.
   console.error(
     "SOL_GAS_WALLET_KEY is already set. Move the SOL out of that wallet before replacing it.",
   );

@@ -5,19 +5,14 @@ import { describe, it } from "node:test";
 
 import { fakeAppEnv } from "../helpers/fake-env.js";
 
-// Old tests call deleteMany on whatever database they connect to. These tests
-// prove a test run can never reach a database whose name does not end in
-// "_test", so the real database can't be wiped by `npm test`.
+// DECISION: a test run never reaches a database whose name does not end in _test, so npm test can't wipe real data.
 
 const BACKEND_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const GUARD = "./tests/setup/test-guard.ts";
 
 const RUN_TIMEOUT_MS = 60_000;
 
-// This file once stalled a full-suite run for ~15 minutes (cause not found).
-// npm stays offline, and each command runs in its own process group so a
-// timeout kills npm's children too: a surviving grandchild would keep the
-// pipes open and the run would hang instead of failing.
+// WHY: npm stays offline and each command gets its own process group: a surviving grandchild once hung the suite.
 const OFFLINE_NPM = {
   NO_UPDATE_NOTIFIER: "1",
   npm_config_update_notifier: "false",
@@ -43,7 +38,6 @@ function run(command: string, args: string[], env: Record<string, string>): Prom
       try {
         process.kill(-child.pid!, "SIGKILL");
       } catch {
-        // The group is already gone.
       }
       child.stdout.destroy();
       child.stderr.destroy();
@@ -127,8 +121,6 @@ describe("the test guard", () => {
 
 describe("npm test", () => {
   it("refuses to start against a database whose name does not end in _test", async () => {
-    // DOTENV_CONFIG_PATH and the dead URI keep this safe even if the guard
-    // were removed: the run could not read .env or reach any database.
     const result = await run("npm", ["test", "--silent"], {
       MONGODB_DATABASE: "merchant",
       DOTENV_CONFIG_PATH: "/dev/null",

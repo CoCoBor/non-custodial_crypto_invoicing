@@ -47,7 +47,7 @@ describe("scaling a well-formed decimal", () => {
 
 describe("rejecting a value that cannot be trusted", () => {
   it("rejects more fraction digits than the scale allows, rather than truncating", () => {
-    // Truncating here would silently discard money. The caller must decide.
+    // DECISION: never truncate: that would silently discard money; the caller decides.
     assert.equal(parseDecimalToScaledInteger("0.123456789", 8), undefined);
     assert.equal(parseDecimalToScaledInteger("100.005", 2), undefined);
     assert.equal(parseDecimalToScaledInteger("100.0", 0), undefined);
@@ -92,9 +92,7 @@ describe("rejecting a value that cannot be trusted", () => {
 });
 
 describe("an impossible scale is a programming error, not bad input", () => {
-  // The conventions split these deliberately: return undefined when the caller
-  // can reasonably continue, throw when something is genuinely wrong. A bad
-  // scale comes from our own code, never from a request body.
+  // DECISION: undefined when the caller can go on; throw when our own code is wrong (a bad scale never comes from a request).
   it("throws rather than returning undefined", () => {
     for (const scale of [-1, 1.5, 37, Number.NaN, Number.POSITIVE_INFINITY]) {
       assert.throws(

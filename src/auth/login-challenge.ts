@@ -9,22 +9,12 @@ function hashChallenge(challenge: string): string {
   return createHash("sha256").update(challenge).digest("base64url");
 }
 
-/** What a signature with the key from the 12 words is allowed to do. */
 export type RecoveryAction = "login" | "reset-totp" | "new-account-number";
 
-/**
- * The bytes the merchant's browser signs with the key from the 12 words. The
- * action is part of them, so a signature made to log in can't be used to
- * reset TOTP or replace the account number.
- */
 export function loginChallengeMessage(challenge: string, action: RecoveryAction): Buffer {
   return Buffer.from(`merchant-v3 ${action}:${challenge}`, "utf8");
 }
 
-/**
- * A one-time challenge for this merchant. An unknown account still gets one
- * (never stored), so the endpoint can't be used to find accounts.
- */
 export async function issueLoginChallenge(
   userId: string | undefined,
   now = Date.now(),
@@ -40,7 +30,6 @@ export async function issueLoginChallenge(
   return challenge;
 }
 
-/** Uses the challenge up. True only if it was issued to this merchant and has not expired. */
 export async function consumeLoginChallenge(
   userId: string,
   challenge: string,
@@ -54,10 +43,6 @@ export async function consumeLoginChallenge(
   return used !== null;
 }
 
-/**
- * True when the signature over a fresh challenge issued to this merchant was
- * made with the key from their 12 words. Uses the challenge up either way.
- */
 export async function provesRecoveryKey(
   user: { user_id: string; recovery_public_key?: string | null },
   challenge: string,

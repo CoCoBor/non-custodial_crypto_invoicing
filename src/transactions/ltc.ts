@@ -6,42 +6,24 @@ import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
 import { openSecret } from "../security/secret-envelope.js";
 
-// Litecoin: LTC -> LTC payout from a P2PKH deposit.
-// Chain data comes from a Blockbook API (NOWNodes in production), the same
-// API as btc.ts; payments are listed by getBlockbookPayments.
-
 const LTC_NETWORK = litecore.Networks.livenet;
 
-// 1 LTC = 100,000,000 litoshi (8 decimals, like BTC satoshis).
 const LTC_DECIMALS = 8;
 
-// Coinbase (mining reward) outputs can't be spent until 100 blocks deep.
 const COINBASE_MATURITY = 100;
 
-// Litecoin Core relay policy, in litoshi per 1000 bytes
-// (DEFAULT_MIN_RELAY_TX_FEE in validation.h, DUST_RELAY_TX_FEE in policy/policy.h).
-// Nodes reject a tx that pays less than MIN_RELAY, and an output worth less
-// than its dust threshold. Litecoin's dust fee is 10x Bitcoin's.
 const MIN_RELAY_FEE_PER_KB = 1_000n;
 const DUST_RELAY_FEE_PER_KB = 30_000n;
 
-// Sanity cap: 1,000 litoshi per byte, far above normal Litecoin fees.
-// A higher estimate means the API is broken; wait instead of paying it.
 const MAX_FEE_PER_KB = 1_000_000n;
 
-// Signed P2PKH input: outpoint 36 + script length 1 + script up to 107 + sequence 4.
 const P2PKH_INPUT_SIZE = 148;
-// Spending size Litecoin Core assumes when it computes an output's dust threshold.
 const P2PKH_SPEND_SIZE = 148;
 const WITNESS_SPEND_SIZE = 67;
 
 const txIdSchema = z.string().regex(/^[0-9a-fA-F]{64}$/);
-const litoshiString = z.string().regex(/^[0-9]+$/); // digits only, so BigInt() can't throw
+const litoshiString = z.string().regex(/^[0-9]+$/);
 
-// ---------- Blockbook API ----------
-
-// Spendable outputs at `address`, in litoshi. Unconfirmed and immature
-// coinbase outputs are left out, because spending them can fail.
 async function getLtcUtxos(api: BlockbookApi, address: string) {
   const parsed = z
     .array(
@@ -66,8 +48,6 @@ async function getLtcUtxos(api: BlockbookApi, address: string) {
     }));
 }
 
-// Fee rate to pay, in litoshi per kB (1000 bytes), aiming for ~2 blocks.
-// Blockbook answers in LTC per kB, e.g. "0.00000997".
 async function getLtcFeePerKb(api: BlockbookApi) {
   const parsed = z
     .object({ result: z.string() })
@@ -75,7 +55,6 @@ async function getLtcFeePerKb(api: BlockbookApi) {
 
   if (!parsed.success) return undefined;
 
-  // "-1" (no estimate yet) fails to parse and becomes undefined.
   const estimate = decimalStrToBigInt(parsed.data.result, LTC_DECIMALS);
   if (estimate === undefined || estimate <= 0n) return undefined;
 
@@ -84,13 +63,9 @@ async function getLtcFeePerKb(api: BlockbookApi) {
     return undefined;
   }
 
-  // The estimate can be below what nodes accept (seen: 997 < 1000).
   return estimate < MIN_RELAY_FEE_PER_KB ? MIN_RELAY_FEE_PER_KB : estimate;
 }
 
-// 0 = in the mempool, not mined yet.
-// undefined = not found OR lookup failed. Rebroadcasting the same signed tx
-// is safe either way: it has the same txid and can only be mined once.
 async function getLtcConfirmations(api: BlockbookApi, txId: string) {
   if (!txIdSchema.safeParse(txId).success) return undefined;
 
@@ -107,7 +82,6 @@ async function getLtcConfirmations(api: BlockbookApi, txId: string) {
   return parsed.data.confirmations;
 }
 
-// Sends a signed transaction (hex). Returns its txid in lowercase.
 async function broadcastLtcTx(api: BlockbookApi, hex: string) {
   if (!/^(?:[0-9a-fA-F]{2})+$/.test(hex)) return undefined;
 
@@ -118,29 +92,21 @@ async function broadcastLtcTx(api: BlockbookApi, hex: string) {
   return parsed.success ? parsed.data.result.toLowerCase() : undefined;
 }
 
-// ---------- Payout math (pure: no network, no database) ----------
-
-// Mainnet L..., M... and ltc1... addresses. MWEB (ltcmweb1...) is rejected:
-// a normal transaction can't pay it.
 export function isValidLtcAddress(address: string): boolean {
   return litecore.Address.isValid(address, LTC_NETWORK);
 }
 
-// Bytes a count takes in a transaction (Bitcoin's CompactSize).
 function varIntSize(count: number): number {
   if (count < 0xfd) return 1;
   if (count <= 0xffff) return 3;
   return 5;
 }
 
-// Size in bytes of an output paying `address`: value 8 + script length + script.
 function outputSize(address: string): number {
   const scriptLength = litecore.Script.fromAddress(address).toBuffer().length;
   return 8 + varIntSize(scriptLength) + scriptLength;
 }
 
-// Upper estimate of the signed size, for P2PKH deposit inputs.
-// The real size can be up to ~2 bytes smaller per input (shorter signatures).
 function estimateLtcTxSize(
   inputCount: number,
   outputAddresses: string[],
@@ -152,7 +118,6 @@ function estimateLtcTxSize(
     throw new RangeError("A transaction needs at least one output");
   }
 
-  // version 4 + locktime 4 + input count + output count
   let size =
     8 +
     varIntSize(inputCount) +
@@ -167,8 +132,6 @@ function estimateLtcTxSize(
   return size;
 }
 
-// Smallest amount nodes relay to `address`, as Litecoin Core computes it:
-// (output size + size of spending it later) x dust relay fee.
 function getLtcDustLimit(address: string): bigint | undefined {
   if (!isValidLtcAddress(address)) return undefined;
 
@@ -203,9 +166,6 @@ function calculateLtcPayout(
   return { networkFee, ...shares };
 }
 
-// One tx: merchant output, plus a platform output when the fee isn't dust.
-// A dust platform fee is dropped and the merchant gets it (same as BTC).
-// undefined = too small to pay out right now.
 function prepareLtcPayout(input: {
   platformAddress: string;
   merchantAddress: string;
@@ -264,7 +224,6 @@ function litoshiToNumber(litoshi: bigint): number {
   return Number(litoshi);
 }
 
-// Signs the payout. Throws if anything doesn't match what was planned.
 function signLtcTransaction(input: {
   depositAddress: string;
   wif: string;
@@ -318,7 +277,7 @@ function signLtcTransaction(input: {
   tx.fee(litoshiToNumber(networkFee));
   tx.sign(privateKey);
 
-  // Our own dust check (getLtcDustLimit) already ran; bitcore's only knows P2PKH.
+  // WHY: bitcore's dust check knows only P2PKH; getLtcDustLimit already checked every output.
   const hex = tx.serialize({ disableDustOutputs: true });
 
   const actualSize = hex.length / 2;
@@ -331,15 +290,8 @@ function signLtcTransaction(input: {
   return { txid: tx.id.toLowerCase(), hex };
 }
 
-// The widest standard output script (P2WSH; Litecoin has no P2TR outputs in
-// use). The estimate is made before the destination is known.
 const WIDEST_OUTPUT_SCRIPT_LENGTH = 34;
 
-/**
- * Payer-pays estimate, in litoshi: a payout of one payment (one input) to
- * two of the widest outputs, at today's fee rate. undefined if the fee rate
- * is unavailable.
- */
 export async function estimateLtcPayoutNetworkCost(api: BlockbookApi): Promise<bigint | undefined> {
   const feePerKb = await getLtcFeePerKb(api);
   if (feePerKb === undefined) return undefined;
@@ -348,34 +300,22 @@ export async function estimateLtcPayoutNetworkCost(api: BlockbookApi): Promise<b
   return ceilDivide(BigInt(txSize) * feePerKb, 1000n);
 }
 
-// What a confirmed payout transaction sent, read back from its own bytes:
-// the first output is the destination, the second (if any) the platform fee
-// (see prepareLtcPayout).
 function sentByLtcTransaction(hex: string, destinationKind: Transfer["kind"]): Transfer[] {
   const tx = new litecore.Transaction(hex);
   const txid = tx.id.toLowerCase();
   return tx.outputs.map((output, index) => ({
     kind: index === 0 ? destinationKind : "platform_fee",
-    // bitcore takes a network here; its types don't say so.
     to: String((output.script as unknown as { toAddress(network: unknown): unknown }).toAddress(LTC_NETWORK)),
     amount: BigInt(output.satoshis),
     txid,
   }));
 }
 
-// ---------- Payout flow ----------
-
-/**
- * The LTC side of ChainAdapter.payout (src/chains/adapter.ts): pays
- * request.destination from the deposit, or follows the transaction saved in
- * request.checkpoint (its raw hex). Never touches the database.
- */
 export async function payOutLtc(
   request: PayoutRequest,
   deps: { platformAddress: string; api: BlockbookApi },
 ): Promise<PayoutResult> {
   const { platformAddress, api } = deps;
-  // Our own config, not the invoice: never fail an invoice for it.
   if (!isValidLtcAddress(platformAddress)) {
     throw new Error("Platform LTC address is not a valid Litecoin address");
   }
@@ -415,7 +355,6 @@ export async function payOutLtc(
     if (utxos === undefined) return pending("LTC UTXOs unavailable");
 
     const total = utxos.reduce((sum, u) => sum + u.amount, 0n);
-    // Blockbook can lag behind the payment check; try again next round.
     if (total < request.minimumAmount) return pending("spendable LTC is below the payout minimum");
 
     const payout = prepareLtcPayout({
@@ -442,7 +381,6 @@ export async function payOutLtc(
       return fail(`signing failed (${error instanceof Error ? error.message : "unknown error"})`);
     }
 
-    // Save the signed tx before broadcasting it, so a crash can't lose it.
     const saved = await request.saveCheckpoint({
       state: signed.hex,
       plan: {
@@ -476,17 +414,13 @@ export async function payOutLtc(
 
   const confirmations = await getLtcConfirmations(api, txId);
 
-  // Unknown to the network (or the lookup failed): send the same signed tx
-  // again. It has the same txid and can only be mined once.
   if (confirmations === undefined) {
     const sent = await broadcastLtcTx(api, hex);
     if (sent === txId) {
       console.log("LTC payout broadcast:", depositAddress, txId);
     } else if (sent !== undefined) {
-      // The txid is a hash of the hex, so this can't happen unless something is broken.
       console.error("LTC broadcast returned another txid:", depositAddress, txId, sent);
     }
-    // api.post() already logs why a broadcast failed.
     return pending("broadcast; check its confirmations on the next round");
   }
 

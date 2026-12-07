@@ -1,8 +1,3 @@
-// Creates the gas wallet for one EVM chain. Run once per chain:
-//   npx tsx src/scripts/create-evm-gas-wallet.ts eth
-//   npx tsx src/scripts/create-evm-gas-wallet.ts bsc
-// It prints the wallet address (send it some ETH or BNB) and the sealed key
-// line for .env. The raw private key is never printed.
 import { env } from "../config/env.js";
 import { generateEvmGasWallet } from "../crypto/eth.js";
 
@@ -19,7 +14,6 @@ if (name !== "eth" && name !== "bsc") {
 const chain = chains[name];
 
 if (chain.current !== undefined) {
-  // Replacing the key would lose access to the coin in the current wallet.
   console.error(`${chain.variable} is already set. Move the ${chain.coin} out of that wallet before replacing it.`);
   process.exit(1);
 }

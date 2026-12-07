@@ -104,10 +104,6 @@ export async function verifyUserTptp(
   return result.modifiedCount === 1;
 }
 
-/**
- * Finishes replacing the authenticator: the code must come from the new
- * secret prepared by prepareUserTotp. The old secret stops working.
- */
 export async function replaceUserTotp(
   user_id: string,
   code: string,

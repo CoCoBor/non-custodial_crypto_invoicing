@@ -1,8 +1,6 @@
 import litecore from "bitcore-lib-ltc";
 import { SealedSecret, sealSecret } from "../security/secret-envelope.js";
 
-// A fresh Litecoin deposit address (P2PKH, starts with "L").
-// The payout in transactions/ltc.ts sizes its fee for this address type.
 export function generateLtcAddress(): {
   address: string;
   encryptedPrivateKey: SealedSecret;

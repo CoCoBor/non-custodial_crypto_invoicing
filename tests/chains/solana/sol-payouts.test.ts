@@ -13,17 +13,6 @@ import { sealSecret, type SealedSecret } from "../../../src/security/secret-enve
 import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
 import { rentExempt, startValidator, validatorMissing, type SolanaValidator } from "./validator.js";
 
-// Spec seam 3 for Solana: the real SOL and SPL token adapters pay out from a
-// deposit on a throwaway solana-test-validator (Agave). Never mainnet. The
-// test mints sit at the real USDT/USDC mint addresses, with 6 decimals and a
-// mint authority the test holds. Every amount is read back from the node.
-//
-// The validator's recent priority fees are 0, so the adapters pay the floor
-// of 50,000 micro-lamports per compute unit: a SOL payout (1 signature,
-// 1,500 compute units) costs 5,000 + 75 lamports, and a token payout
-// (2 signatures, 100,000 compute units) 10,000 + 5,000 lamports, plus the
-// rent of every token account it creates.
-
 const skipReason = validatorMissing();
 if (skipReason !== undefined) console.warn(skipReason);
 
@@ -43,7 +32,6 @@ function show(result: PayoutResult): string {
 
 const newAddress = async () => (await generateKeyPairSigner()).address as string;
 
-/** A gas wallet key in the form the server config holds it. */
 async function newGasWallet(): Promise<{ address: string; sealed: SealedSecret }> {
   const seed = new Uint8Array(randomBytes(32));
   const signer = await createKeyPairSignerFromPrivateKeyBytes(seed);
@@ -53,11 +41,6 @@ async function newGasWallet(): Promise<{ address: string; sealed: SealedSecret }
   return { address: signer.address, sealed: sealSecret("solana-gas-wallet-key", getBase58Decoder().decode(keyPair)) };
 }
 
-/**
- * Passes every call through, and records each signed transaction sent. `hideStatusReads` answers "not found" to that many
- * status lookups, and `heightAheadBlocks` moves the finalized height forward: together, a load-balanced provider whose
- * node answering the status is behind the one answering the height.
- */
 function countingRpc(inner: SolanaRpc) {
   const sent: string[] = [];
   const state = { hideStatusReads: 0, heightAheadBlocks: 0 };
@@ -76,7 +59,6 @@ function countingRpc(inner: SolanaRpc) {
   return { rpc, sent, state };
 }
 
-/** The gas wallet's spend in token units at the test prices (token = $1), rounded up. */
 const reimbursement = (lamports: bigint) => ceilDivide(lamports * BigInt(SOL_USD) * ONE_TOKEN, LAMPORTS_PER_SOL);
 
 describe("Solana payouts on a local solana-test-validator", { skip: skipReason }, () => {
@@ -101,7 +83,6 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
     await node?.stop();
   });
 
-  /** Fresh platform and gas wallets, so balances start at 0. */
   async function freshAdapters(options: { gasWalletKey?: boolean; lostMarginBlocks?: number } = {}) {
     platform = await newAddress();
     gasWallet = await newGasWallet();
@@ -119,7 +100,6 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
     });
   }
 
-  /** A deposit holding `amount` (lamports, or token units), and a request builder. */
   async function fundedDeposit(adapter: ChainAdapter, amount: bigint, fields: Partial<PayoutRequest> = {}) {
     const deposit = await adapter.newDeposit();
     if (adapter === native) await node.pay(deposit.address, amount);
@@ -144,7 +124,6 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
     return { deposit, saved, request, destination: fixed.destination };
   }
 
-  /** Calls payout until it is paid: each payout waits until its transaction is finalized. */
   async function payUntilPaid(adapter: ChainAdapter, request: () => PayoutRequest): Promise<PayoutResult & { status: "paid" }> {
     const started = Date.now();
     for (;;) {
@@ -158,8 +137,6 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
 
   const tokens = (owner: string) => node.tokenBalance(USDT.address, owner);
   const distinct = (wires: string[]) => new Set(wires).size;
-
-  // ---------- Payments ----------
 
   it("lists a SOL payment with its signature, amount, block time, and 1 confirmation once finalized", async () => {
     await freshAdapters();
@@ -211,8 +188,6 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
 
     assert.deepEqual(payments?.map((p) => p.amount), [LAMPORTS_PER_SOL]);
   });
-
-  // ---------- SOL ----------
 
   it("pays SOL at 5%: exact shares to merchant and platform, the deposit emptied", async () => {
     await freshAdapters();
@@ -395,7 +370,6 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
       60_000,
     );
 
-    // The rebuild is saved, then the process dies before it is sent.
     await assert.rejects(native.payout(again()), /process killed/);
     assert.equal(saved.length, 2);
     assert.equal(rpc.sent.length, sentBefore, "nothing was broadcast before the second save");
@@ -492,9 +466,6 @@ describe("Solana payouts on a local solana-test-validator", { skip: skipReason }
     assert.equal(rpc.sent.length, sentBefore);
   });
 
-  // ---------- SPL tokens ----------
-
-  /** A token payout's expected amounts, given how many token accounts it must create. */
   function expectedTokenPayout(received: bigint, feeRate: bigint, accountsCreated: bigint) {
     const gasSpend = TOKEN_FEE + accountsCreated * tokenRent;
     const reimbursed = reimbursement(gasSpend);

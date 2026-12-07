@@ -111,7 +111,6 @@ export function findUserByMerchantKey(apiKey: string) {
   }).exec();
 }
 
-/** A new API key for the merchant, replacing any old one. Shown once: only its keyed hash is stored. */
 export async function issueApiKey(userId: string): Promise<string | undefined> {
   const apiKey = randomUUID();
   const result = await User.updateOne(

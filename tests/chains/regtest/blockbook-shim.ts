@@ -4,26 +4,11 @@ import type { AddressInfo } from "node:net";
 
 import { coinsToBaseUnits, RpcError, type RegtestNode } from "./node.js";
 
-// A test-only stand-in for NOWNodes' Blockbook API (/api/v2), answered from a
-// regtest node's RPC. It serves only the calls the BTC and LTC code makes, in
-// the reply shapes that code parses:
-//   GET  /utxo/{address}?confirmed=true
-//   GET  /address/{address}?details=txs&page=N&pageSize=M
-//   GET  /tx/{txid}
-//   GET  /estimatefee/{blocks}
-//   POST /sendtx/          (body: the signed transaction in hex)
-// Addresses arrive in their mainnet spelling and are looked up by output
-// script (see node.ts). The shapes were written from the code, not recorded
-// from a real Blockbook, so this proves the node side, not Blockbook's format.
-
 type IndexedTx = {
   txid: string;
-  /** undefined: in the mempool. */
   height: number | undefined;
-  /** Block time, or the time the node's mempool first saw it (unix seconds). */
   time: number;
   outputs: { n: number; units: bigint; script: string }[];
-  /** Outpoints it spends, "txid:n". */
   spends: string[];
 };
 
@@ -37,9 +22,7 @@ export type BlockbookShim = Awaited<ReturnType<typeof startBlockbookShim>>;
 
 export async function startBlockbookShim(node: RegtestNode) {
   const state = {
-    /** What /estimatefee answers, in coins per 1000 bytes. Regtest has no estimate of its own. */
     feePerKb: "0.0001",
-    /** Every body POSTed to /sendtx/, accepted or not. */
     sent: [] as string[],
   };
 
@@ -56,7 +39,6 @@ export async function startBlockbookShim(node: RegtestNode) {
     };
   }
 
-  /** Every transaction on the chain and in the mempool, and the tip height. */
   async function allTransactions(): Promise<{ txs: IndexedTx[]; tip: number }> {
     const tip = await node.rpc<number>("getblockcount");
     for (let height = indexedHeight + 1; height <= tip; height++) {
@@ -82,7 +64,6 @@ export async function startBlockbookShim(node: RegtestNode) {
 
     const touching = txs
       .filter((tx) => tx.outputs.some((o) => o.script === script) || tx.spends.some((s) => scriptOf.get(s) === script))
-      // Blockbook lists the newest first, mempool before blocks.
       .sort((a, b) => (b.height ?? Infinity) - (a.height ?? Infinity));
 
     const pageSize = Number(url.searchParams.get("pageSize") ?? 1000);
@@ -121,7 +102,6 @@ export async function startBlockbookShim(node: RegtestNode) {
     if (url.searchParams.get("confirmed") !== "true") {
       throw new ShimRefusal("the shim serves only ?confirmed=true, the form the backend uses");
     }
-    // scantxoutset sees confirmed outputs only, which is what confirmed=true asks for.
     const scan = await node.rpc<{ height: number; unspents: { txid: string; vout: number; amount: string; height: number }[] }>(
       "scantxoutset",
       ["start", [`raw(${node.scriptHex(address)})`]],
@@ -169,7 +149,6 @@ export async function startBlockbookShim(node: RegtestNode) {
     try {
       reply(200, await route(request, body));
     } catch (error) {
-      // Blockbook answers 400 {"error": "..."} for an unknown tx or a refused broadcast.
       if (error instanceof RpcError || error instanceof ShimRefusal) {
         reply(400, { error: error instanceof RpcError ? `${error.code}: ${error.message}` : error.message });
       } else {

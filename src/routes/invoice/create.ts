@@ -66,7 +66,6 @@ function invalidPayment(res: Response) {
   });
 }
 
-/** The price unit and the price in its smallest units, or the 400 already sent. */
 function parsePrice(
   res: Response,
   body: { currency?: string; amount: string },
@@ -160,8 +159,6 @@ async function createFixedCoinInvoice(
   const price = parsePrice(res, parsed.data);
   if (price === undefined) return res;
 
-  // A coin with no chain adapter can't be watched or paid out; never quietly
-  // make an invoice in another coin for a payer who was told to pay this one.
   const chain = adapterFor(crypto);
   if (chain === undefined) {
     return res.status(409).json({
@@ -193,8 +190,6 @@ async function createFixedCoinInvoice(
     });
   }
 
-  // A fixed-coin deposit pays out only as itself; an invoice for another
-  // payout coin would leave the payer's coins stuck at the deposit.
   if (!chain.canPayOutAs(to_crypto)) {
     return res.status(409).json({
       error: {
@@ -231,9 +226,6 @@ async function createFixedCoinInvoice(
   });
 }
 
-// The payer picks the coin later, on the payment page. Offered: the coins
-// the merchant has a valid payout address for that can be paid end to end
-// and whose price clears the coin's minimum invoice amount.
 async function createMerchantListInvoice(req: Request, res: Response, merchant: Merchant, deps: AppDeps) {
   const parsed = merchantListSchema.safeParse(req.body);
   if (!parsed.success) return invalidRequest(res);
@@ -273,9 +265,6 @@ async function createMerchantListInvoice(req: Request, res: Response, merchant: 
   return res.status(201).json({ data: invoice });
 }
 
-// The payer picks any coin that can reach the merchant's receive coin: the
-// receive coin itself (paid out directly), or one the swap provider can swap
-// into it. Each needs a chain adapter, so it can be detected and paid out.
 async function createSwapInvoice(req: Request, res: Response, merchant: Merchant, deps: AppDeps) {
   const parsed = swapSchema.safeParse(req.body);
   if (!parsed.success) return invalidRequest(res);
@@ -283,7 +272,6 @@ async function createSwapInvoice(req: Request, res: Response, merchant: Merchant
   const price = parsePrice(res, parsed.data);
   if (price === undefined) return res;
 
-  // Pairs with XMR on one side are Exolix's, and only while EXOLIX_API_KEY is set.
   const deposits = depositAssets();
   const swappable = deposits.filter((coin) => coin !== receive && deps.swap.supports(coin, receive));
   if (adapterFor(receive) === undefined || swappable.length === 0) {

@@ -11,8 +11,6 @@ const CALCULATION_DECIMALS = 36;
 const PRICE_DECIMALS = 10;
 const MIN_SOURCES = 4;
 
-// Owner decision 2026-11-20: a source whose midpoint is further than this from
-// the leg's median midpoint is left out (docs/domain.md, Pricing).
 const OUTLIER_LIMIT_BPS = { crypto: 250n, stablecoin: 100n } as const;
 
 const MAX_AGE_MS = 60_000;
@@ -34,10 +32,6 @@ function outlierLimitBps(coin: string, currency: Currency): bigint {
     : OUTLIER_LIMIT_BPS.crypto;
 }
 
-/**
- * Calculates the payable amount in the coin's smallest unit from a fiat amount and unit price.
- * coinPrice must be quoted in the same currency as fiatAmount.
- */
 export function getUsdToCrypto(input: {
   fiatAmount: string;
   fiatDecimals: number;
@@ -97,8 +91,6 @@ export function getUsdToCrypto(input: {
   };
 }
 
-// Each exchange only defines its URL and its own response fields.
-// Amount format, positive values, and bid <= ask are checked once in getTicker.
 const exchanges = {
   binance: {
     url: (market: string) =>
@@ -217,7 +209,6 @@ const exchanges = {
         market_type: z.literal("SPOT"),
       })
       .transform((data) => ({
-        // The response has no market name; the request URL sets the market.
         symbol: "",
         bid: data.bid,
         ask: data.ask,
@@ -250,7 +241,6 @@ const exchanges = {
           symbol,
           bid: ticker.b[0],
           ask: ticker.a[0],
-          // v[0] is today; v[1] is the last 24 hours.
           volume: ticker.v[1],
           timeMs: null,
         };
@@ -326,7 +316,6 @@ const exchanges = {
       .transform(({ result }) => ({
         symbol: result.data[0].i,
         bid: result.data[0].b,
-        // k is the ask; a is the last trade price.
         ask: result.data[0].k,
         volume: result.data[0].v,
         timeMs: result.data[0].t,
@@ -375,7 +364,6 @@ const exchanges = {
         symbol: "",
         bid: data.bid,
         ask: data.ask,
-        // getTicker picks the right coin's volume based on the market.
         volume: "",
         timeMs: null,
         volumes: data.volume,
@@ -390,15 +378,15 @@ const exchanges = {
       .array(
         z
           .tuple([
-            z.string(), // 0: symbol
-            z.string(), // 1: bid
-            z.unknown(), // 2: bid size
-            z.string(), // 3: ask
-            z.unknown(), // 4: ask size
-            z.unknown(), // 5: daily change
-            z.unknown(), // 6: daily change percentage
-            z.unknown(), // 7: last price
-            z.string(), // 8: volume
+            z.string(),
+            z.string(),
+            z.unknown(),
+            z.string(),
+            z.unknown(),
+            z.unknown(),
+            z.unknown(),
+            z.unknown(),
+            z.string(),
           ])
           .rest(z.unknown()),
       )
@@ -422,7 +410,6 @@ const exchanges = {
         ch: z.string().regex(/^market\.[a-z0-9]+\.detail\.merged$/),
         ts: z.string().regex(/^[0-9]+$/),
         tick: z.object({
-          // [price, size]
           bid: z.tuple([z.string(), z.string()]),
           ask: z.tuple([z.string(), z.string()]),
           amount: z.string(),
@@ -447,11 +434,6 @@ const markets: Record<
   Partial<Record<Currency, Partial<Record<Exchange, string>>>>
 > = marketConfig;
 
-// Bitstamp can still be read on its own.
-// Its volume window is not yet confirmed to match the other sources, so it is left out of weighting for now.
-// XT and Bitfinex count for every coin (owner decision 2026-11-20): their
-// volumes were checked to be rolling 24 h base-coin volumes, like the other
-// weighted sources (docs/domain.md, Pricing).
 const excludedFromWeighting = new Set<Exchange>(["bitstamp"]);
 
 const tickerSchema = z.object({
@@ -476,11 +458,6 @@ type Ticker = {
   receivedAtMs: number;
 };
 
-/**
- * Reads one exchange.
- * The returned bid, ask, and volume are bigints scaled up by 36 decimal places.
- * Returns undefined when the market is not configured, the request fails, or the data is invalid.
- */
 export async function getTicker(
   exchange: Exchange,
   coin: string,
@@ -504,7 +481,7 @@ export async function getTicker(
     let raw: unknown;
 
     if (exchange === "bitfinex" || exchange === "htx") {
-      // Node.js 24: keep the original text of JSON numbers to avoid Number rounding.
+      // WHY: keep the source text of JSON numbers: parsing through Number rounds prices.
       raw = JSON.parse(
         await response.text(),
         (_key: string, value: unknown, context?: { source?: string }) => {
@@ -524,7 +501,6 @@ export async function getTicker(
     let candidate: z.infer<typeof tickerSchema>;
 
     if (exchange === "gemini") {
-      // Use the Gemini schema explicitly so TypeScript knows the type of volumes.
       const parsed = exchanges.gemini.schema.safeParse(raw);
 
       if (!parsed.success) return undefined;
@@ -560,7 +536,6 @@ export async function getTicker(
 
     const data = checked.data;
 
-    // These two responses have no market name; every other source must match the configured market.
     if (
       exchange !== "bitstamp" &&
       exchange !== "gemini" &&
@@ -598,11 +573,6 @@ export async function getTicker(
   }
 }
 
-/**
- * Returns a weighted reference price across exchanges, as a string.
- * USD and USDT are calculated separately and never substitute for each other.
- * A USD price may still be crossed: the USDT price × the USDT/USD price.
- */
 export async function getPrice(
   cryptoId: CryptoId,
   currency: Currency,
@@ -614,10 +584,6 @@ export async function getPrice(
   return await priceOfCoin(asset.symbol.toLowerCase(), currency);
 }
 
-/**
- * The price of TRX, which payers can't pay with (it is not in cryptos.json):
- * Tron USDT payouts burn it for their network fees.
- */
 export async function getTrxPrice(currency: Currency): Promise<string | undefined> {
   return await priceOfCoin("trx", currency);
 }
@@ -626,7 +592,6 @@ async function priceOfCoin(
   coin: string,
   currency: Currency,
 ): Promise<string | undefined> {
-  // A same-asset unit conversion; it does not mean USDT equals USD.
   if (coin === currency) return "1";
 
   const direct = await weightedPrice(coin, currency, MIN_SOURCES);
@@ -635,8 +600,6 @@ async function priceOfCoin(
   return (await priceThroughUsdt(coin)) ?? (await peggedPrice(coin));
 }
 
-// Many coins have fewer than MIN_SOURCES live USD markets but plenty of USDT
-// ones. Each leg must still meet MIN_SOURCES on its own.
 async function priceThroughUsdt(coin: string): Promise<string | undefined> {
   if (coin === "usdt") return undefined;
 
@@ -655,9 +618,6 @@ async function priceThroughUsdt(coin: string): Promise<string | undefined> {
   return price === 0n ? undefined : intToDecimalStr(price, PRICE_DECIMALS);
 }
 
-// DAI is delisted from most exchanges, so it can't meet MIN_SOURCES. Sky's
-// LitePSM swaps DAI and USDC 1:1 with no fee (tin = tout = 0), so DAI takes
-// USDC's price, while DAI's own remaining markets confirm the peg holds.
 const PEGS: Record<string, { to: string; maxDeviationBps: bigint }> = {
   dai: { to: "usdc", maxDeviationBps: 100n },
 };
@@ -706,7 +666,6 @@ async function weightedPrice(
   const now = Date.now();
   const tickers: Ticker[] = [];
 
-  // Check timestamps together once the whole batch has finished.
   for (const result of results) {
     if (result.status !== "fulfilled" || result.value === undefined) {
       continue;
@@ -745,13 +704,11 @@ async function weightedPrice(
 
   const scaleDifference = 10n ** BigInt(CALCULATION_DECIMALS - PRICE_DECIMALS);
 
-  // Divide by 2 for the bid/ask midpoint, and rescale to the output precision.
   const denominator = 2n * totalVolume * scaleDifference;
 
   let price = weightedTotal / denominator;
   const remainder = weightedTotal % denominator;
 
-  // Round half up, once, on the final result.
   if (remainder * 2n >= denominator) {
     price += 1n;
   }
@@ -761,11 +718,6 @@ async function weightedPrice(
   return intToDecimalStr(price, PRICE_DECIMALS);
 }
 
-/**
- * A ticker exactly at the limit is kept. An even count's median is the mean of
- * the two middle midpoints; doubling every bid + ask keeps that mean, and the
- * comparison, in whole bigints.
- */
 function withoutOutliers(tickers: Ticker[], coin: string, currency: Currency): Ticker[] {
   if (tickers.length === 0) return tickers;
 
@@ -790,7 +742,6 @@ function withoutOutliers(tickers: Ticker[], coin: string, currency: Currency): T
   }
 
   if (dropped.length > 0) {
-    // twiceMedianSum is 4 × the median midpoint, at CALCULATION_DECIMALS.
     const median = intToDecimalStr(
       twiceMedianSum / (4n * 10n ** BigInt(CALCULATION_DECIMALS - PRICE_DECIMALS)),
       PRICE_DECIMALS,
@@ -805,17 +756,12 @@ function withoutOutliers(tickers: Ticker[], coin: string, currency: Currency): T
   return kept;
 }
 
-/** part / whole as a percentage with 2 decimals, truncated; for logs only. */
 function percent(part: bigint, whole: bigint): string {
   const hundredths = (part * 10_000n) / whole;
   const size = hundredths < 0n ? -hundredths : hundredths;
   return `${part < 0n ? "-" : ""}${size / 100n}.${(size % 100n).toString().padStart(2, "0")}%`;
 }
 
-/**
- * Expands scientific notation in raw JSON number text.
- * For example, "1.25e-3" → "0.00125".
- */
 export function expandNumber(value: string): string {
   const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
 

@@ -25,7 +25,6 @@ test("registration creates a v2 merchant that can log in without leaking stored 
     const user = await db.collection("users").findOne({ account_hash: lookup });
     assert.ok(user, "registration must store the merchant in users");
     assert.match(user.user_id, /^[0-9a-f-]{36}$/);
-    // No API key at registration: the merchant makes one later (tests/routes/api-key.test.ts).
     assert.equal(user.merchant_key, undefined);
     assert.equal(user.api_key_hash, "");
     assert.equal(user.merchant_fee, "0.05");
@@ -41,25 +40,20 @@ test("registration creates a v2 merchant that can log in without leaking stored 
     );
     assert.ok(recoveryPublicKey);
     assert.equal(user.recovery_public_key, recoveryPublicKey);
-    // The phrase itself is the merchant's alone; only the public half is kept.
     assert.equal(user.recoveryPhrase, undefined);
     assert.equal(user.mnemonic, undefined);
     const sealed = user.account_number_cipher;
     assert.ok(sealed, "the account number must be stored sealed, not dropped");
-    // Read through the native driver, so `select: false` does not apply and
-    // the sealed fields arrive as plain Buffers.
+    // WHY: read through the native driver: select: false does not apply and sealed fields arrive as plain Buffers.
     const recoveredAccountNumber = openSecret("account-number", {
       keyVersion: sealed.keyVersion,
       initialisationVector: sealed.initialisationVector,
       authenticationTag: sealed.authenticationTag,
       ciphertext: sealed.ciphertext,
     });
-    // Stronger than asserting a cipher field exists: it proves what comes back
-    // out of the database is the number the merchant was actually given.
     assert.equal(recoveredAccountNumber, body.data.accountNumber);
     assert.deepEqual(Object.keys(body.data).sort(), ["accountNumber", "accountNumberDisplay", "recoveryPhrase", "userId"]);
     assert.match(response.headers.get("cache-control") ?? "", /no-store/);
-    // The account number alone no longer logs in a merchant without TOTP.
     const login = await fetch(`${url}/auth/login`, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ accountNumber: body.data.accountNumberDisplay }),
@@ -84,8 +78,6 @@ test("registration creates a v2 merchant that can log in without leaking stored 
     const setup = await fetch(`${url}/auth/2fa/setup`, { method: "POST", headers: { cookie: setupCookie } });
     assert.equal(setup.status, 200);
     const setupBody = await setup.json();
-    // A freshly registered merchant can start enrolment straight away, and the
-    // otpauth uri is keyed to the public uuid rather than the internal _id.
     assert.match(setupBody.data.secret, /^[A-Z2-7]+=*$/);
     assert.ok(String(setupBody.data.uri).startsWith("otpauth://totp/"));
     assert.ok(String(setupBody.data.uri).includes(user.user_id));
@@ -104,8 +96,7 @@ test("registration creates a v2 merchant that can log in without leaking stored 
     assert.equal(sessionBody.data.accountNumber, undefined);
     assert.equal(sessionBody.data.account_hash, undefined);
     assert.equal(sessionBody.data.totp_secret, undefined);
-    // A session is re-openable from a cookie, so it must never re-serve the
-    // one-time onboarding secrets.
+    // DECISION: a session can be reopened from its cookie, so it must never serve the one-time onboarding secrets again.
     assert.equal(sessionBody.data.recoveryPhrase, undefined);
     assert.equal(sessionBody.data.recovery_public_key, undefined);
     assert.equal(sessionBody.data.account_number_cipher, undefined);
@@ -119,7 +110,6 @@ test("registration creates a v2 merchant that can log in without leaking stored 
       const user = await db.collection("users").findOne({ account_hash: lookup });
       if (user) await db.collection("sessions").deleteMany({ accountId: user._id });
       await db.collection("users").deleteOne({ account_hash: lookup });
-      // Also remove the legacy fixture if the initial red test hit the old route.
       await db.collection("accounts").deleteOne({ accountNumberLookup: lookup });
     }
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

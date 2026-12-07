@@ -34,14 +34,6 @@ import {
 
 import { createSolanaRpc, type SolanaRpc } from "../../../src/chains/solana-rpc.js";
 
-// A throwaway solana-test-validator (Agave) for the Solana payout tests.
-// Never mainnet: the validator makes its own chain from genesis. The test
-// mints are loaded at the real USDT/USDC mint addresses (--account), with a
-// mint authority the test holds, so the adapters run with cryptos.json as is.
-//
-// Slots are shortened (--ticks-per-slot), so "finalized" (about 32 slots
-// behind) and a blockhash's expiry (150 blocks) come within seconds.
-
 const TICKS_PER_SLOT = 4;
 
 const INSTALL_HINT =
@@ -49,7 +41,6 @@ const INSTALL_HINT =
   "Install Agave v4.4.1 (https://github.com/anza-xyz/agave/releases/tag/v4.4.1, check the asset's sha256), " +
   "then set SOLANA_TEST_VALIDATOR to the absolute path of its bin/solana-test-validator, or put it on PATH.";
 
-/** The validator binary: SOLANA_TEST_VALIDATOR (absolute path), else PATH. */
 export function findValidator(): string | undefined {
   const configured = process.env.SOLANA_TEST_VALIDATOR?.trim();
   if (configured) return isAbsolute(configured) && existsSync(configured) ? configured : undefined;
@@ -80,7 +71,7 @@ async function freePort(): Promise<number> {
   });
 }
 
-/** A short directory: a long ledger path breaks the validator's admin socket. */
+// WHY: a long ledger path breaks the validator's admin socket.
 async function shortTempDir(): Promise<string> {
   const base = tmpdir().length <= 40 ? tmpdir() : "/tmp";
   return await mkdtemp(join(base, "msol-"));
@@ -158,7 +149,6 @@ export async function startValidator(options: { mints: TestMint[] }) {
 
   const url = `http://127.0.0.1:${rpcPort}`;
 
-  // Test-side calls throw on any error; the adapter gets the real client.
   async function rpc<T = any>(method: string, params: unknown[] = []): Promise<T> {
     const response = await fetch(url, {
       method: "POST",
@@ -218,7 +208,6 @@ export async function startValidator(options: { mints: TestMint[] }) {
     return info.value === null ? 0n : BigInt(info.value.data.parsed.info.tokenAmount.amount);
   }
 
-  /** Signs with the fee payer and the instructions' signers, sends, and waits until it is finalized. */
   async function send(feePayer: KeyPairSigner, instructions: Instruction[]): Promise<string> {
     const latest = (await rpc("getLatestBlockhash", [{ commitment: "confirmed" }])).value;
     const message = pipe(
@@ -238,27 +227,19 @@ export async function startValidator(options: { mints: TestMint[] }) {
     return signature;
   }
 
-  /** Airdrops lamports to `to` and waits until they are finalized. */
   async function airdrop(to: string, lamports: bigint): Promise<string> {
     const signature = await rpc<string>("requestAirdrop", [to, Number(lamports), { commitment: "confirmed" }]);
     await waitFinalized(signature);
     return signature;
   }
 
-  // One funded wallet stands in for every payer.
   const payer = await generateKeyPairSigner();
   await airdrop(payer.address, 1_000n * 1_000_000_000n);
 
-  /** A payer's SOL transfer to `to`, finalized. */
   async function pay(to: string, lamports: bigint): Promise<string> {
     return await send(payer, [getTransferSolInstruction({ source: payer, destination: address(to), amount: lamports })]);
   }
 
-  /**
-   * A payer's token payment to `owner`, the way a wallet sends it: create the
-   * receiver's associated token account if it is missing (the payer pays its
-   * rent), then transfer from the payer's own account. Finalized.
-   */
   async function payToken(mint: TestMint, owner: string, amount: bigint): Promise<string> {
     const payerAta = await ataOf(payer.address, mint.address);
     await send(payer, [
@@ -279,7 +260,6 @@ export async function startValidator(options: { mints: TestMint[] }) {
     ]);
   }
 
-  /** Creates `owner`'s associated token account (empty), paid by the test payer. */
   async function createTokenAccount(mint: TestMint, owner: string): Promise<void> {
     const ata = await ataOf(owner, mint.address);
     await send(payer, [getCreateAssociatedTokenIdempotentInstruction({ payer, ata, owner: address(owner), mint: address(mint.address) })]);
@@ -304,7 +284,6 @@ export async function startValidator(options: { mints: TestMint[] }) {
   };
 }
 
-/** Lamports a 0-byte or 165-byte (token) account needs, from the node. */
 export async function rentExempt(node: SolanaValidator, space: number): Promise<bigint> {
   return BigInt(await node.rpc<number>("getMinimumBalanceForRentExemption", [space]));
 }

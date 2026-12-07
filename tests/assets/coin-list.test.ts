@@ -4,8 +4,6 @@ import { describe, it } from "node:test";
 import { ASSET_IDS } from "../../src/assets/payout-address.js";
 import { User } from "../../src/database/users.model.js";
 
-// Adding a coin to cryptos.json must also give merchants somewhere to save
-// its payout and refund addresses.
 describe("the coin list and the merchant's addresses", () => {
   for (const kind of ["payout_addresses", "refund_addresses"]) {
     it(`has a ${kind} field for every listed coin, and no others`, () => {

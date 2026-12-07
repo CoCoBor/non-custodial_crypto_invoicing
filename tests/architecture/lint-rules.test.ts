@@ -219,6 +219,39 @@ const cases: RuleCase[] = [
       { file: "tests/chains/example.test.ts", code: `export const reply = method === "eth_getTransactionReceipt" ? null : undefined;\n` },
     ],
   },
+  {
+    rule: "architecture/comment-policy",
+    bad: [
+      { file: "src/invoice/example.ts", code: `/** The platform's share of a deposit. */\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `// The platform's share of a deposit.\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `export const fee = 1n; // in satoshi\n` },
+      { file: "src/invoice/example.ts", code: `/* WHY: a block comment, even with the prefix. */\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `// DECISION: fee charged once.\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `// why: lower case is not the prefix.\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `// WHY: a reason may take two lines,\n// this is the second,\n// and a third is too many.\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `export const fee = 1n; // WHY: a trailing reason\n// does not carry on to the next line.\n` },
+      { file: "src/invoice/example.ts", code: `// TODO: remove after the migration.\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `// export const old = 0n;\nexport const fee = 1n;\n` },
+      { file: "tests/invoice/example.test.ts", code: `// Calls the payout twice.\nexport const calls = 2;\n` },
+      { file: "tests/invoice/example.test.ts", code: `/** A deposit holding 1,000 sat. */\nexport const funded = 1_000n;\n` },
+      { file: "lint/example.js", code: `// Resolves paths from the repo root.\nexport const root = ".";\n` },
+    ],
+    good: [
+      { file: "src/invoice/example.ts", code: `// WHY: the provider must get exactly the quoted amount.\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `// WHY: a reason may take two lines:\n// this is the second.\nexport const fee = 1n;\n` },
+      { file: "src/invoice/example.ts", code: `export const fee = 1n; // WHY: a trailing reason.\n` },
+      { file: "src/invoice/example.ts", code: `// @ts-expect-error the old field is gone\nexport const fee: bigint = invoice.old_fee;\n` },
+      { file: "src/chains/example.ts", code: `// oxlint-disable-next-line architecture/core-not-import-express\nimport express from "express";\nexport { express };\n` },
+      { file: "src/types/example.ts", code: `/// <reference types="node" />\nexport const fee = 1n;\n` },
+      { file: "src/scripts/example.ts", code: `#!/usr/bin/env node\nexport const fee = 1n;\n` },
+      { file: "src/database/example.ts", code: `/** A plain description of the model. */\n// And a plain line comment.\nexport const schema = {};\n` },
+      { file: "tests/invoice/example.test.ts", code: `// DECISION: fee charged once (owner, 2026-11-19).\nexport const fee = 0n;\n` },
+      { file: "tests/invoice/example.test.ts", code: `// WHY: each pass looks at every open invoice.\nexport const passes = 1;\n` },
+      { file: "tests/invoice/example.test.ts", code: `// @ts-expect-error\nexport const fee: bigint = "1";\n` },
+      { file: "lint/example.js", code: `// WHY: paths resolve from the plugin's own folder.\nexport const root = ".";\n` },
+      { file: "src/invoice/example.ts", code: `export const note = "// not a comment";\nexport const url = "https://example.com/*";\n` },
+    ],
+  },
 ];
 
 interface Snippet {
@@ -235,7 +268,7 @@ const snippets: Snippet[] = cases.flatMap(({ rule, bad, good }): Omit<Snippet, "
   ...good.map(({ file, code, exactPath }) => ({ rule, expectBad: false, file, code, exactPath })),
 ]).map((snippet, index) => {
   if (snippet.exactPath) return { ...snippet, lintedAs: snippet.file };
-  const extension = snippet.file.endsWith(".test.ts") ? ".test.ts" : ".ts";
+  const extension = snippet.file.endsWith(".test.ts") ? ".test.ts" : path.extname(snippet.file);
   const lintedAs = path.join(path.dirname(snippet.file), `case-${index}${extension}`);
   return { ...snippet, lintedAs };
 });

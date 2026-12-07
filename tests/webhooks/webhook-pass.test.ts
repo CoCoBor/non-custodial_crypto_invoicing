@@ -22,9 +22,6 @@ import {
   type WebhookPorts,
 } from "../../src/webhooks/webhook-pass.js";
 
-// Status changes become signed POSTs to the merchant's webhook URL.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 const NOW = Date.parse("2026-11-17T12:00:00Z");
 const MINUTE = 60_000;
 const SECRET = "whsec_test_secret_value";
@@ -35,7 +32,7 @@ let db: Db;
 let shop: Server;
 let shopUrl: string;
 let received: Received[];
-let shopAnswers: number; // HTTP status the shop's server answers with
+let shopAnswers: number;
 const userIds: string[] = [];
 const invoiceIds: string[] = [];
 
@@ -69,7 +66,7 @@ after(async () => {
   await disconnectFromMongoDB();
 });
 
-/** The local test shop is on 127.0.0.1, which the real guard refuses. */
+// WHY: the local test shop is on 127.0.0.1, which the real destination guard refuses.
 function ports(now = NOW): WebhookPorts {
   return { now: () => now, isAllowedDestination: async () => true, post: fetch };
 }
@@ -149,7 +146,6 @@ describe("turning status changes into webhooks", () => {
   it("records a change once even if the last pass stopped before marking it announced", async () => {
     const userId = await merchant();
     const invoiceId = await invoiceOf(userId, "confirmed");
-    // A crash after recording the event but before moving notified_status.
     await db.collection("webhook_events").insertOne({
       eventId: statusEventId(invoiceId, "", "confirmed"),
       userId,
@@ -200,7 +196,6 @@ describe("turning status changes into webhooks", () => {
     assert.equal(payerPaysBody.amount, "100000");
     assert.equal(payerPaysBody.askedAmount, "107832");
     assert.equal(payerPaysBody.feePaidByPayer, true);
-    // Made before the asked amount was stored: it asked for the amount.
     const merchantPaysBody = JSON.parse(forInvoice(merchantPays)[0]!.body);
     assert.equal(merchantPaysBody.askedAmount, "100000");
     assert.equal(merchantPaysBody.feePaidByPayer, false);
@@ -237,7 +232,6 @@ describe("turning status changes into webhooks", () => {
       priceAssetPriceUsd: null,
       priceAssetPriceUsdAt: null,
     });
-    // Made before the price unit and the rate were stored: USD, no rate.
     const olderBody = JSON.parse(forInvoice(beforeRates)[0]!.body);
     assert.deepEqual(olderBody.price, { unit: "usd", amount: "25" });
     assert.equal(olderBody.lockedRate, null);
@@ -278,7 +272,6 @@ describe("turning status changes into webhooks", () => {
       { txid: "pay-2", amount: "40000", firstSeenAt: new Date(NOW - 9 * MINUTE).toISOString(), onTime: true },
       { txid: "pay-late", amount: "7000", firstSeenAt: new Date(NOW - MINUTE).toISOString(), onTime: false },
     ]);
-    // A token deposit's gas top-up, and the sweep of its unused gas, are in the chain's own coin.
     assert.deepEqual(body.transfers, [
       { kind: "gas_top_up", txid: "gas-tx", amount: "4200000000000000", asset: "eth", status: "confirmed" },
       { kind: "merchant_payout", txid: "out-tx", amount: "94300", asset: "usdteth", status: "confirmed" },
@@ -358,7 +351,6 @@ describe("retrying a failed delivery", () => {
 });
 
 describe("announcing what happens to money after an invoice closed", () => {
-  /** A cancelled invoice whose cancel was already announced. */
   async function cancelledInvoice(userId: string, fields: Record<string, unknown> = {}) {
     const invoiceId = await invoiceOf(userId, "cancelled");
     await db.collection("invoices").updateOne(
@@ -501,7 +493,6 @@ describe("announcing swap status changes", () => {
     notified_version: 0,
   };
 
-  /** A swap-mode invoice paid into a swap, its status already announced. */
   async function swapInvoice(userId: string, swap: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) {
     const invoiceId = await invoiceOf(userId, "processing");
     await db.collection("invoices").updateOne(
@@ -635,7 +626,6 @@ describe("announcing swap status changes", () => {
       { kind: "platform_fee", to: "platform", amount: "4600", txid: "route-tx", status: "confirmed", payout: 1 },
     ];
 
-    /** A failed swap invoice whose own swap and status were already announced. */
     async function withRoute(userId: string, route: Record<string, unknown>) {
       return await swapInvoice(
         userId,

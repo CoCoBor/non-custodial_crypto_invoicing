@@ -6,8 +6,7 @@ import { getUsdToCrypto } from "../../src/invoice/price.function.js";
 import { lockPrice } from "../../src/invoice/pricing.js";
 import cryptos from "../../src/storage/cryptos.json" with { type: "json" };
 
-// lockPrice for USD prices must give exactly what the USD-only conversion
-// (getUsdToCrypto) gave before fiat currencies were added.
+// DECISION: lockPrice for a USD price gives exactly what getUsdToCrypto gave before fiat currencies existed.
 
 const noFx = async () => {
   throw new Error("USD needs no FX rate");

@@ -6,11 +6,6 @@ import { Address, beginCell, toNano, type Transaction } from "@ton/core";
 import { fakeAppEnv } from "../../helpers/fake-env.js";
 import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
 
-// The USDT-on-TON adapter end to end on @ton/sandbox: real W5 wallets and
-// TON's stablecoin jetton (the USDT design), its minter placed at the real
-// USDT master address, so the adapter runs with cryptos.json unchanged. The
-// adapter's toncenter calls are answered from the emulator (emulator.ts).
-
 Object.assign(process.env, fakeAppEnv());
 
 const { createTonJettonAdapter } = await import("../../../src/chains/ton.js");
@@ -43,16 +38,13 @@ const usdt = await em.deployJetton(admin, USDT_MASTER);
 
 const text = (address: Address) => address.toString({ bounceable: false });
 const platform = await em.deployedWallet(payer);
-// The platform already holds USDT, as it will after its first fee.
 await usdt.mint(payer.address, 1n);
 await usdt.transfer(payer, platform.address, 1n);
 
-// The gas wallet starts funded but not deployed: its first top-up deploys it.
 const gas = await em.newWallet();
 em.record(await payer.send({ to: gas.address, value: toNano("50"), bounce: false }));
 const gasKey = sealSecret("ton-gas-wallet-key", gas.words.join(" "));
 
-// 1 TON = 3 USD, 1 USDT = 1 USD.
 const prices: Record<string, string | undefined> = { ton: "3", usdtton: "1" };
 const getPrice = async (asset: string) => prices[asset];
 
@@ -70,19 +62,12 @@ const adapter = make();
 const FIVE_PERCENT = parseFeeRate("0.05")!;
 const ZERO = parseFeeRate("0")!;
 
-/** USDT units (6 decimals) for `nanoton` at 3 USD per TON, rounded up. */
 const usdtFor = (nanoton: bigint) => (nanoton * 3n * 10n ** 6n + 10n ** 9n - 1n) / 10n ** 9n;
-// A payer's wallet sends 1 nanoton with its notification, so a fresh deposit
-// holds 1 nanoton of TON when the payout starts.
 const FULL_TOP_UP = 2n * JETTON_TRANSFER_TON + JETTON_DEPOSIT_FEE_BUDGET - 1n;
-// What a first payout to a merchant with no USDT yet is charged (fix ticket
-// F): its measured cost, less that 1 nanoton.
 const NEW_MERCHANT_CHARGE = jettonPayoutCharge({ depositDeployed: false, newJettonWallets: 1, depositTon: 1n });
 const FULL_REIMBURSEMENT = usdtFor(NEW_MERCHANT_CHARGE);
-// What the code before fix ticket F charged: the gas wallet's whole planned spend.
 const OLD_CHARGE = FULL_TOP_UP + GAS_WALLET_FEE_BUDGET;
 
-/** A deposit made by the adapter, paid `amount` USDT by the payer, and a payout request for it. */
 async function paidDeposit(amount: bigint, destination: Address, feeRate = FIVE_PERCENT, fields: Partial<Request> = {}) {
   const deposit = await adapter.newDeposit();
   const address = Address.parse(deposit.address);
@@ -112,7 +97,6 @@ async function paidDeposit(amount: bigint, destination: Address, feeRate = FIVE_
   return { address, text: deposit.address, key: deposit.key, saved, request, refuseSaves: () => (allowSave = false) };
 }
 
-/** Calls the payout with the latest saved checkpoint until it stops being pending. */
 async function payToEnd(d: Awaited<ReturnType<typeof paidDeposit>>, calls = 8): Promise<Result> {
   let result: Result = { status: "pending", reason: "not called" };
   for (let i = 0; i < calls && result.status === "pending"; i++) {
@@ -127,8 +111,6 @@ const sentBy = (address: Address, from = 0) =>
 function internalOut(tx: Transaction) {
   return [...tx.outMessages.values()].flatMap((m) => (m.info.type === "internal" ? [{ info: m.info, body: m.body }] : []));
 }
-
-// ---------- tests ----------
 
 describe("USDT on TON deposits and payments", () => {
   it("gives each invoice a fresh, non-bounceable TON wallet address with its own sealed key", async () => {
@@ -215,7 +197,6 @@ describe("a USDT-on-TON payout", () => {
     const platformBefore = await usdt.balanceOf(platform.address);
     const gasBefore = await em.balanceOf(gas.address);
     const gasWasNew = (await chain.getContract(gas.address)).accountState?.type !== "active";
-    // F1: fee = 5% of 100 USDT; the gas wallet's planned spend, in USDT, comes off the merchant's share.
     const fee = 5_000_000n;
     const merchantAmount = 100_000_000n - fee - FULL_REIMBURSEMENT;
 
@@ -259,8 +240,6 @@ describe("a USDT-on-TON payout", () => {
     const realSpend = gasBefore - (await em.balanceOf(gas.address));
     assert.equal(await em.balanceOf(d.address), 0n, "the deposit keeps no TON");
     assert.ok(topUpSpent - swept < realSpend, "the gas wallet paid a little to take the excesses in");
-    // The payer's 1 nanoton at the deposit was credited, then swept along. The
-    // suite's first top-up also deploys the gas wallet, once: the platform's cost.
     const extra = realSpend - (NEW_MERCHANT_CHARGE + 1n);
     assert.ok(extra === 0n || (gasWasNew && extra > 0n && extra < 1_000_000n), `real ${realSpend}, charged ${NEW_MERCHANT_CHARGE}`);
     t.diagnostic(`ton jetton payout, nanoton: old charge ${OLD_CHARGE}, new charge ${NEW_MERCHANT_CHARGE}, real spend ${realSpend} (gas wallet deployed by it: ${gasWasNew}), swept back ${swept}`);
@@ -323,7 +302,6 @@ describe("a USDT-on-TON payout", () => {
     const result = await payToEnd(d);
 
     assert.equal(result.status, "paid");
-    // 5% of (30 − 20) USDT = 0.5 USDT.
     assert.equal(d.saved[0]!.plan.platformFee, 500_000n);
     assert.equal(await usdt.balanceOf(refund.address), 30_000_000n - 500_000n - FULL_REIMBURSEMENT);
     assert.equal((await usdt.balanceOf(platform.address)) - platformBefore, 500_000n + FULL_REIMBURSEMENT);
@@ -340,12 +318,10 @@ describe("a USDT-on-TON payout", () => {
     const listed = await adapter.getPayments(d.text);
     assert.deepEqual(listed?.map((p) => p.amount).sort(), [10_000_000n, 40_000_000n]);
 
-    // The first payout swept the deposit's TON; only the late payer's notification is there.
     const leftover = await em.balanceOf(d.address);
     assert.ok(leftover <= 1n, `left ${leftover}`);
     const needed = 2n * JETTON_TRANSFER_TON + JETTON_DEPOSIT_FEE_BUDGET;
     const topUp = needed - leftover;
-    // The deposit is deployed now; the refund address has no USDT yet.
     const reimbursement = usdtFor(jettonPayoutCharge({ depositDeployed: true, newJettonWallets: 1, depositTon: leftover }));
     const fee = 500_000n;
     const refundAmount = 10_000_000n - fee - reimbursement;
@@ -393,7 +369,7 @@ describe("a USDT-on-TON payout", () => {
     const merchant = await em.deployedWallet(payer);
     const d = await paidDeposit(10_000_000n, merchant.address);
     const from = history.length;
-    options.sendFails = true; // the process dies after the save, before the broadcast
+    options.sendFails = true;
     try {
       assert.equal((await adapter.payout(d.request())).status, "pending");
     } finally {
@@ -416,7 +392,7 @@ describe("a USDT-on-TON payout", () => {
     const merchant = await em.deployedWallet(payer);
     const d = await paidDeposit(10_000_000n, merchant.address);
     const from = history.length;
-    assert.equal((await adapter.payout(d.request())).status, "pending"); // top-up saved and sent
+    assert.equal((await adapter.payout(d.request())).status, "pending");
     options.sendFails = true;
     try {
       assert.equal((await adapter.payout(d.request(d.saved.at(-1)))).status, "pending");
@@ -441,8 +417,8 @@ describe("a USDT-on-TON payout", () => {
     options.sendFails = true;
     try {
       await adapter.payout(d.request());
-      chain.now! += 400; // past valid_until (300 s) and the 60 s margin
-      await adapter.payout(d.request(d.saved.at(-1))); // rebuilt top-up, saved, send fails
+      chain.now! += 400;
+      await adapter.payout(d.request(d.saved.at(-1)));
     } finally {
       options.sendFails = false;
     }
@@ -451,12 +427,12 @@ describe("a USDT-on-TON payout", () => {
     assert.equal(newTopUp.seqno, oldTopUp.seqno);
     assert.notEqual(newTopUp.boc, oldTopUp.boc);
 
-    await adapter.payout(d.request(d.saved.at(-1))); // resends the rebuilt top-up
+    await adapter.payout(d.request(d.saved.at(-1)));
     options.sendFails = true;
     try {
-      await adapter.payout(d.request(d.saved.at(-1))); // transfers saved, send fails
+      await adapter.payout(d.request(d.saved.at(-1)));
       chain.now! += 400;
-      await adapter.payout(d.request(d.saved.at(-1))); // transfers rebuilt
+      await adapter.payout(d.request(d.saved.at(-1)));
     } finally {
       options.sendFails = false;
     }
@@ -558,7 +534,7 @@ describe("a USDT-on-TON payout", () => {
   it("fails with where the money is when the deposit's own jetton wallet refuses, and its TON comes back (bounceable)", async () => {
     const merchant = await em.deployedWallet(payer);
     const d = await paidDeposit(10_000_000n, merchant.address);
-    await usdt.setStatus(d.address, 1); // the issuer blocks the deposit's jetton wallet from sending
+    await usdt.setStatus(d.address, 1);
 
     const result = await payToEnd(d);
 
@@ -574,7 +550,7 @@ describe("a USDT-on-TON payout", () => {
   it("fails with where the money is when the merchant's jetton wallet refuses, and the bounced tokens are not a new payment", async () => {
     const merchant = await em.deployedWallet(payer);
     await usdt.mint(merchant.address, 1n);
-    await usdt.setStatus(merchant.address, 2); // the issuer blocks it from receiving
+    await usdt.setStatus(merchant.address, 2);
     const d = await paidDeposit(10_000_000n, merchant.address);
 
     const result = await payToEnd(d);

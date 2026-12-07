@@ -8,8 +8,6 @@ import { hashPlainMerchantKeys } from "../../src/scripts/hash-merchant-keys.js";
 import { computeBlindIndex } from "../../src/security/blind-index.js";
 import { postJson, startTestApp } from "../helpers/http-app.js";
 
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 let baseUrl: string;
 let db: Db;
 let stop: () => Promise<void>;

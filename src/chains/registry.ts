@@ -21,10 +21,6 @@ const ethToken = { ...eth, chain: "eth", platformAddress: env.platformEthAddress
 const sol = { rpc: nowNodesSolRpc, platformAddress: env.platformSolAddress } as const;
 const solToken = { ...sol, gasWalletKey: env.solGasWalletKey, getPrice } as const;
 
-// One line per deposit asset. A payer can be offered, and the watcher only
-// follows, the assets listed here. The BEP-20 tokens (usdtbsc, usdcbsc,
-// daibsc) are left out until their contracts are checked against an
-// official source (docs/domain.md, "EVM token contracts").
 export const chainAdapters: ChainRegistry = {
   btc: createBtcAdapter({ platformAddress: env.platformBtcAddress }),
   ltc: createLtcAdapter({ platformAddress: env.platformLtcAddress }),
@@ -51,8 +47,6 @@ export const chainAdapters: ChainRegistry = {
     gasWalletKey: env.trxGasWalletKey,
     trxPrice: () => getTrxPrice("usdt"),
   }),
-  // Registered even without a wallet: XMR invoices are then refused with a
-  // 503 and the payer is never shown a deposit.
   xmr: createXmrAdapter({
     wallet: env.moneroWalletRpcUrl === undefined
       ? undefined

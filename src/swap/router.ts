@@ -1,11 +1,5 @@
 import type { QuoteAnswer, SwapPort, SwapProvider, SwapRef } from "./swap-port.js";
 
-/**
- * One SwapPort over every provider. A quote goes to the first provider that
- * supports the pair (NEAR first: it keeps every pair it served before
- * Exolix). Status and start go to the provider stored with the swap; any
- * other stored value means NEAR, the only provider before ticket 24.
- */
 export function createSwapRouter(providers: Record<SwapProvider, SwapPort>): SwapPort {
   const order = [providers.near_intents, providers.exolix];
   const owner = (swap: SwapRef) => (swap.provider === "exolix" ? providers.exolix : providers.near_intents);

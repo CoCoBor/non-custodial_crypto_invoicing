@@ -8,13 +8,6 @@ import { computeBlindIndex } from "../../src/security/blind-index.js";
 import { createSwapProvider } from "../../src/swap/registry.js";
 import { postJson, startTestApp } from "../helpers/http-app.js";
 
-// Swap mode over HTTP: the merchant API creates the invoice, the payer picks
-// any coin the swap provider and a chain adapter support, and the rate is
-// locked at the choice. The swap port is the real one (NEAR and Exolix behind
-// the router) with Exolix off (no API key): only `supports` (no network) is
-// used here. Exolix on: tests/routes/xmr-swap-invoices.test.ts.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test.
-
 const USDC_ADDRESS = "0x000000000000000000000000000000000000dEaD";
 const PRICES: Record<string, string> = { btc: "65000", usdceth: "1", ltc: "45", eth: "1800" };
 

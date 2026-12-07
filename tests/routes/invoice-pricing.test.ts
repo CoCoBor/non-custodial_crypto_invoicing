@@ -10,14 +10,9 @@ import { computeBlindIndex } from "../../src/security/blind-index.js";
 import type { FiatCode } from "../../src/storage/currencies.js";
 import { postJson, startTestApp } from "../helpers/http-app.js";
 
-// Invoices priced in a fiat currency other than USD, or in crypto, through
-// the merchant API and the payer's page. The coin/USD prices and the USD →
-// fiat rates are fakes at the AppDeps ports.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test
-
 const BTC_ADDRESS = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
 const LTC_ADDRESS = new litecore.PrivateKey().toAddress().toString();
-const PRICES: Record<string, string> = { btc: "50000", ltc: "100" }; // USD per coin
+const PRICES: Record<string, string> = { btc: "50000", ltc: "100" };
 const HOUR = 60 * 60 * 1000;
 
 let fx: Partial<Record<FiatCode, FxRate>>;
@@ -101,7 +96,6 @@ describe("a fixed-coin invoice priced in fiat", () => {
 
     assert.equal(response.status, 201);
     const data = response.body.data;
-    // €25 at €0.8 per USD = $31.25; at $50,000/BTC = 0.000625 BTC
     assert.equal(data.amount, "62500");
     assert.equal(data.askedAmount, "62500");
     assert.equal(data.currency, "eur");
@@ -129,7 +123,6 @@ describe("a fixed-coin invoice priced in fiat", () => {
 
     const response = await fixed(m.apiKey, { amount: "25", currency: "eur" });
 
-    // €25 / 0.7 = $35.714285…; / 50,000 = 71,428.57… sat → 71,429
     assert.equal(response.body.data.amount, "71429");
   });
 
@@ -140,7 +133,7 @@ describe("a fixed-coin invoice priced in fiat", () => {
     const fraction = await fixed(m.apiKey, { amount: "650000.5", currency: "VND" });
 
     assert.equal(response.status, 201);
-    assert.equal(response.body.data.amount, "50000"); // ₫650,000 / 26,000 = $25
+    assert.equal(response.body.data.amount, "50000");
     assert.equal(response.body.data.amountFiat, "650000");
     assert.deepEqual(response.body.data.price, { unit: "vnd", amount: "650000" });
     assert.equal(fraction.status, 400);
@@ -170,7 +163,6 @@ describe("a fixed-coin invoice priced in fiat", () => {
 
     assert.equal(response.status, 201);
     assert.equal(response.body.data.amount, "62500");
-    // (62,500 + 2,440) / 0.95 = 68,357.89… → 68,358
     assert.equal(response.body.data.askedAmount, "68358");
   });
 });
@@ -249,7 +241,6 @@ describe("an invoice priced in crypto", () => {
     const response = await fixed(m.apiKey, { amount: "0.001", currency: "btc", crypto: "ltc", to_crypto: "ltc" });
 
     assert.equal(response.status, 201);
-    // 0.001 BTC × $50,000 = $50; / $100 per LTC = 0.5 LTC
     assert.equal(response.body.data.amount, "50000000");
     assert.equal(response.body.data.lockedRate.priceAssetPriceUsd, "50000");
     assert.equal(response.body.data.lockedRate.coinPriceUsd, "100");
@@ -271,7 +262,6 @@ describe("an invoice priced in crypto", () => {
     const inBtc = await createInvoice(m.apiKey, { amount: "0.001", currency: "btc", mode: "merchant_list" });
     assert.equal(inLtc.status, 201);
     assert.deepEqual(inLtc.body.data.price, { unit: "btc", amount: "0.001" });
-    // Prices are looked at for the minimum check, but no rate is locked before the payer picks a coin.
     assert.equal((await invoiceInDb(inLtc.body.data.invoiceId))?.locked_rate ?? null, null);
 
     const ltcChoice = await choose(inLtc.body.data.invoiceId, "ltc");
@@ -312,7 +302,7 @@ describe("a merchant's-list invoice priced in fiat", () => {
     const choice = await choose(created.body.data.invoiceId, "ltc");
 
     assert.equal(choice.status, 200);
-    assert.equal(choice.body.data.payment.amount, "25000000"); // $25 / $100 = 0.25 LTC
+    assert.equal(choice.body.data.payment.amount, "25000000");
   });
 
   it("asks a payer-pays payer for the fees on top of the converted amount at the choice", async () => {
@@ -358,7 +348,6 @@ describe("the locked rate", () => {
     const later = await payerView(created.body.data.invoiceId);
     const merchantSide = await merchantView(m.apiKey, created.body.data.invoiceId);
 
-    // €25 / 0.5 = $50 → 100,000 sat
     assert.equal(choice.body.data.payment.amount, "100000");
     assert.equal(later.payment.amount, "100000");
     assert.equal(later.lockedRate.fiatPerUsd, "0.5");

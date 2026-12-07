@@ -8,10 +8,6 @@ import type { ChainAdapter } from "./adapter.js";
 import { getSolanaPayments } from "./solana-payments.js";
 import type { SolanaRpc } from "./solana-rpc.js";
 
-// Solana: SOL, and each SPL token with its mint from cryptos.json. One
-// deposit address takes all of them: a token payment lands in that wallet's
-// associated token account, which the payer's wallet creates.
-
 const newDeposit: ChainAdapter["newDeposit"] = async () => {
   const { address, encryptedPrivateKey } = await generateSolAddress();
   return { address, key: { kind: "sealed_key", sealed: encryptedPrivateKey } };
@@ -31,7 +27,6 @@ export function createSolAdapter(deps: { rpc: SolanaRpc; platformAddress: string
   };
 }
 
-/** One SPL token. The SOL gas wallet pays its payouts' fee and rent. */
 export function createSplTokenAdapter(deps: {
   rpc: SolanaRpc;
   asset: AssetId;

@@ -18,14 +18,11 @@ import { runWatcherPass, type WatcherPorts } from "../../src/invoice/invoice.wat
 import { unusedSwap } from "../helpers/fake-swap.js";
 import { parseFeeRate, payerPaysAskedAmount } from "../../src/money/payout-split.js";
 
-// One watcher pass, with the clock and the chains faked at the registry seam.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 const NOW = Date.parse("2026-11-17T12:00:00Z");
 const MINUTE = 60_000;
-const AMOUNT = 100_000n; // satoshi the invoice asks for
+const AMOUNT = 100_000n;
 const MERCHANT_ADDRESS = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
-const EXPIRES_AT = NOW + 25 * MINUTE; // created 5 minutes before NOW, lifetime 30
+const EXPIRES_AT = NOW + 25 * MINUTE;
 const AFTER_EXPIRY = NOW + 26 * MINUTE;
 
 let db: Db;
@@ -51,7 +48,6 @@ function sealedKey() {
   };
 }
 
-/** A BTC invoice created 5 minutes ago with a 30-minute lifetime. */
 async function btcInvoice(fields: Record<string, unknown> = {}) {
   const invoiceId = randomUUID();
   invoiceIds.push(invoiceId);
@@ -88,7 +84,6 @@ const confirmed = (amount: bigint, fields: Partial<ChainPayment> = {}) =>
 type Chain = Map<string, ChainPayment[] | "lookup fails">;
 type FakePayout = (request: PayoutRequest) => Promise<PayoutResult>;
 
-/** An adapter whose chain is `chain` (payments per deposit address). */
 function fakeAdapter(asset: "btc" | "ton", chain: Chain, payout: FakePayout, calls: PayoutRequest[]): ChainAdapter {
   return {
     asset,
@@ -113,7 +108,6 @@ function fakeAdapter(asset: "btc" | "ton", chain: Chain, payout: FakePayout, cal
 
 const stillPending: FakePayout = async () => ({ status: "pending", reason: "fake" });
 
-/** Fake ports: `chain` says what each deposit address has received. */
 function fakePorts(chain: Chain, now = NOW, payout: FakePayout = stillPending) {
   const payoutCalls: PayoutRequest[] = [];
   const ports: WatcherPorts = {
@@ -382,7 +376,6 @@ describe("the on-time rule at expiry", () => {
 });
 
 describe("paying out", () => {
-  /** A confirmed invoice, paid in one transaction. */
   async function confirmedInvoice(fields: Record<string, unknown> = {}) {
     return await btcInvoice({
       status: "confirmed",
@@ -401,7 +394,6 @@ describe("paying out", () => {
     networkCost: 3_000n,
   };
 
-  /** Saves PLAN on the first call, then proves it on the next. */
   const checkpointThenPaid: FakePayout = async (request) => {
     if (!request.checkpoint) {
       const saved = await request.saveCheckpoint({ state: "signed-tx", plan: PLAN });
@@ -684,7 +676,6 @@ describe("the merchant's underpaid tolerance", () => {
   });
 
   it("rounds the accepted minimum up, never in the payer's favour", async () => {
-    // 2.5% of 100,001 is 2,500.025: the payer must send at least 97,501.
     const amount = 100_001n;
     const short = await btcInvoice({ underpaid: 2.5, amount: amount.toString() });
     const enough = await btcInvoice({ underpaid: 2.5, amount: amount.toString() });
@@ -712,9 +703,6 @@ describe("the merchant's underpaid tolerance", () => {
 });
 
 describe("a payer-pays invoice", () => {
-  // The merchant wants 100,000 sat; the network cost was estimated at 2,440
-  // sat when the invoice was made; the fee rate is 5%.
-  // asked = ceil((100,000 + 2,440) / 0.95) = ceil(107,831.58) = 107,832
   const BASE = 100_000n;
   const ESTIMATE = 2_440n;
   const FEE_RATE = parseFeeRate("0.05")!;
@@ -729,11 +717,6 @@ describe("a payer-pays invoice", () => {
     });
   }
 
-  /**
-   * A chain whose payout really costs `realNetworkCost`: it splits whatever
-   * the deposit holds by F1 at the rate the watcher hands it, as every
-   * chain's payout does.
-   */
   function settlingPorts(chain: Chain, realNetworkCost: bigint) {
     const merchantGot = new Map<string, bigint>();
     const { ports } = fakePorts(chain, NOW, async (request) => {
@@ -759,7 +742,6 @@ describe("a payer-pays invoice", () => {
     assert.equal((await invoiceNow(invoiceId))?.status, "confirmed");
     await runWatcherPass(s.ports);
 
-    // fee = ceil(5,391.6) = 5,392; 107,832 − 5,392 − 2,440 = 100,000
     assert.equal(s.merchantGot.get(address), BASE);
   });
 
@@ -773,7 +755,6 @@ describe("a payer-pays invoice", () => {
   });
 
   it("applies the tolerance to the asked amount", async () => {
-    // 1% of 107,832 is 1,078.32: at least 107,832 − 1,078 = 106,754
     const enough = await payerPaysInvoice({ underpaid: 1 });
     const short = await payerPaysInvoice({ underpaid: 1 });
     const chain: Chain = new Map([
@@ -787,8 +768,7 @@ describe("a payer-pays invoice", () => {
     assert.equal((await invoiceNow(short.invoiceId))?.status, "underpaid");
     await runWatcherPass(s.ports);
 
-    // The tolerance is the merchant's: fee = ceil(5,337.7) = 5,338;
-    // 106,754 − 5,338 − 2,440 = 98,976
+    // DECISION: the underpaid tolerance is the merchant's: what the payer did not send comes off the merchant's share.
     assert.equal(s.merchantGot.get(enough.address), 98_976n);
   });
 
@@ -799,7 +779,6 @@ describe("a payer-pays invoice", () => {
     await runWatcherPass(s.ports);
     await runWatcherPass(s.ports);
 
-    // 107,832 − 5,392 − 3,440 = 99,000
     assert.equal(s.merchantGot.get(address), BASE - 1_000n);
   });
 
@@ -810,14 +789,11 @@ describe("a payer-pays invoice", () => {
     await runWatcherPass(s.ports);
     await runWatcherPass(s.ports);
 
-    // 107,832 − 5,392 − 1,440 = 101,000
     assert.equal(s.merchantGot.get(address), BASE + 1_000n);
   });
 
   it("checks a TON payment in two parts against the asked amount exactly", async () => {
-    // 5 TON invoice, 0.005 TON fee budget, 5%: asked 5,268,421,053 nanoton.
-    // Each part is what the chain credited, so a storage fee taken from the
-    // balance between the parts does not count against the payer.
+    // DECISION: each part counts as credited: a TON storage fee taken between the parts is not the payer's shortfall.
     const asked = 5_268_421_053n;
     const ton = { crypto: "ton", to_crypto: "ton", to_address: "merchant-ton", amount: "5000000000", asked_amount: asked.toString() };
     const paid = await payerPaysInvoice(ton);

@@ -19,8 +19,6 @@ recoveryRouter.use((_req, res, next) => {
   next();
 });
 
-// The merchant may have lost the account number, so they are found by the
-// public key their browser derives from the 12 words.
 const recoverySchema = z.object({
   recoveryPublicKey: z.string().min(1).max(100),
   challenge: z.string().min(1).max(200),
@@ -36,7 +34,6 @@ function refuse(res: Response) {
   });
 }
 
-/** The merchant who proved the 12 words, or undefined after answering the request. */
 async function provenMerchant(body: unknown, res: Response, action: RecoveryAction) {
   const parsed = recoverySchema.safeParse(body);
   if (!parsed.success) {
@@ -70,7 +67,6 @@ recoveryRouter.post("/reset-totp", authRateLimit, async (req, res) => {
       },
     },
   ).exec();
-  // Whoever held the lost device may hold a session too.
   await deleteAllSessions(user.user_id);
 
   const { token } = await createSession({

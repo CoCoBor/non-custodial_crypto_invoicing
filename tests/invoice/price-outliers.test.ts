@@ -5,11 +5,8 @@ import { getPrice } from "../../src/invoice/price.function.js";
 import cryptos from "../../src/storage/cryptos.json" with { type: "json" };
 import marketConfig from "../../src/storage/markets.json" with { type: "json" };
 
-// Outlier dropping (owner decision 2026-11-20): in each price leg, an exchange
-// whose bid/ask midpoint is more than 2.5% (crypto pairs) or 1% (stablecoin
-// pairs) from the median midpoint is left out before the volume-weighted average.
-// Every exchange reply here is built from the quotes a test sets; an exchange
-// with no quote answers 503. No network.
+// DECISION: (owner, 2026-11-20) a source whose midpoint is more than 2.5% (crypto) or 1% (stablecoin)
+// from its leg's median midpoint is left out before the volume-weighted average.
 
 const NOW = 1_790_000_000_000;
 
@@ -31,7 +28,6 @@ const hosts: Record<string, string> = {
   "api.huobi.pro": "htx",
 };
 
-/** Which pair an exchange's market name belongs to, from markets.json. */
 function pairOf(exchange: string, market: string): { coin: string; currency: string } | undefined {
   for (const [coin, byCurrency] of Object.entries(markets)) {
     for (const [currency, byExchange] of Object.entries(byCurrency)) {
@@ -41,7 +37,6 @@ function pairOf(exchange: string, market: string): { coin: string; currency: str
   return undefined;
 }
 
-/** The reply each exchange gives for one quote, in its own format. */
 function replyBody(exchange: string, market: string, currency: string, q: Quote): string {
   const { bid, ask, volume } = q;
   switch (exchange) {
@@ -75,7 +70,6 @@ function replyBody(exchange: string, market: string, currency: string, q: Quote)
         ask,
         volume: { [market.slice(0, -currency.length).toUpperCase()]: volume, timestamp: NOW },
       });
-    // Bitfinex and HTX answer JSON numbers, which the reader takes from their source text.
     case "bitfinex":
       return `[["${market}",${bid},1,${ask},1,0,0,0,${volume}]]`;
     case "htx":
@@ -89,7 +83,6 @@ const realFetch = globalThis.fetch;
 let quotes: Map<string, Map<string, Quote>>;
 let warnings: string[];
 
-/** Sets what one pair's exchanges answer; the pair's other exchanges answer 503. */
 function set(pair: string, byExchange: Record<string, Quote>) {
   const [coin, currency] = pair.split("/");
   for (const exchange of Object.keys(byExchange)) {
@@ -98,7 +91,6 @@ function set(pair: string, byExchange: Record<string, Quote>) {
   quotes.set(pair, new Map(Object.entries(byExchange)));
 }
 
-/** A quote with its bid/ask midpoint at `mid` (bid = ask = mid). */
 function at(mid: string, volume = "1"): Quote {
   return { bid: mid, ask: mid, volume };
 }
@@ -132,7 +124,6 @@ function units(text: string): bigint {
   return BigInt(whole + fraction.padEnd(10, "0"));
 }
 
-/** Σ(mid × volume) / Σ volume at 10 decimals, rounded half up, from bid = ask = mid quotes. */
 function weightedAverage(...qs: Quote[]): bigint {
   let weighted = 0n;
   let volume = 0n;
@@ -143,7 +134,6 @@ function weightedAverage(...qs: Quote[]): bigint {
   return weighted / volume + ((weighted % volume) * 2n >= volume ? 1n : 0n);
 }
 
-/** a × b at 10 decimals, rounded half up, as the USDT route does. */
 function product(a: string, b: string): bigint {
   const raw = units(a) * units(b);
   const scale = 10n ** 10n;
@@ -182,7 +172,6 @@ describe("a far-off exchange is left out of the average", () => {
   });
 
   it("uses each exchange's bid/ask midpoint, not its bid or ask", async () => {
-    // XT's bid is 4% under the others and its ask 4% over; its midpoint agrees.
     set("xmr/usdt", {
       kraken: at("400"),
       kucoin: at("400"),
@@ -263,8 +252,6 @@ describe("the limit is 1% on stablecoin pairs", () => {
   it("treats USDC/USD as a stablecoin pair", async () => {
     set("usdc/usd", { binance: at("1"), bitfinex: at("1"), gemini: at("1"), kraken: at("1.0105") });
 
-    // Kraken is 1.05% off the median (1): dropped, leaving 3 own USD sources, so no
-    // direct price. USDC has no USDT quotes here, so the USDT route has none either.
     assert.equal(await getPrice("usdceth", "usd"), undefined);
     assert.equal(warnings.length, 1);
   });
@@ -295,7 +282,6 @@ describe("fewer than 4 sources left after dropping", () => {
   });
 
   it("still lets a refused direct USD price fall back to coin/USDT × USDT/USD when those legs are clean", async () => {
-    // 5 BTC/USD sources, 2 of them 10% high: 3 left, so no direct price.
     set("btc/usd", {
       binance: at("60000"),
       bybit: at("60000"),
@@ -328,8 +314,6 @@ describe("fewer than 4 sources left after dropping", () => {
 
 describe("the median of an even number of sources", () => {
   it("is the mean of the two middle midpoints", async () => {
-    // Median 102.5: 100 and 105 are both 2.44% off, so all 6 stay. A lower-middle
-    // median (100) would drop the three at 105, an upper-middle one (105) the three at 100.
     const six = {
       binance: at("100"),
       bybit: at("100"),
@@ -348,7 +332,6 @@ describe("the median of an even number of sources", () => {
   });
 
   it("drops by distance from it: 100, 101, 102, 102, 103, 106", async () => {
-    // Median (102 + 102) / 2 = 102. 106 is 3.92% off (dropped); 100 is 1.96% off (kept).
     set("bnb/usdt", {
       binance: at("100"),
       bybit: at("101"),

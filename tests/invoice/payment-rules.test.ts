@@ -3,8 +3,7 @@ import { describe, it } from "node:test";
 
 import { acceptedPaymentAmount, askedAmount } from "../../src/invoice/payment-rules.js";
 
-// The watcher confirms at this amount and the BTC/TON payouts release at it:
-// if they disagreed, a confirmed invoice could never be paid out.
+// DECISION: the watcher confirms and the payouts release at this one amount, so a confirmed invoice can always pay out.
 describe("the least that pays an invoice", () => {
   it("is the full amount without a tolerance", () => {
     assert.equal(acceptedPaymentAmount({ amount: "100000" }), 100_000n);
@@ -24,7 +23,6 @@ describe("the least that pays an invoice", () => {
   it("starts from the asked amount, not the invoice amount, in payer-pays mode", () => {
     const invoice = { amount: "100000", asked_amount: "106316" };
     assert.equal(acceptedPaymentAmount(invoice), 106_316n);
-    // 5% of 106,316 is 5,315.8: the payer must send at least 101,001
     assert.equal(acceptedPaymentAmount({ ...invoice, underpaid: 5 }), 101_001n);
   });
 });

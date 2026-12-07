@@ -2,11 +2,6 @@ import type { Response } from "express";
 
 import { verifyUserTptp } from "./totp.repository.js";
 
-/**
- * A critical change (addresses, webhook, API key, new authenticator) needs a
- * fresh code from the merchant's authenticator, even inside a full session.
- * False after the request has been answered.
- */
 export async function confirmTotpCode(
   userId: string,
   code: unknown,
