@@ -2,7 +2,7 @@ import path from "node:path";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 
-export function forbidImports({ modules = [], folders = [], message }) {
+export function forbidImports({ modules = [], folders = [], files = [], message }) {
   return {
     meta: {
       type: "problem",
@@ -12,6 +12,7 @@ export function forbidImports({ modules = [], folders = [], message }) {
     create(context) {
       const fileDir = path.dirname(context.physicalFilename);
       const forbiddenDirs = folders.map((folder) => path.resolve(repoRoot, folder));
+      const forbiddenFiles = files.map((file) => path.resolve(repoRoot, file));
 
       function isForbidden(source) {
         if (modules.some((name) => source === name || source.startsWith(`${name}/`))) {
@@ -21,7 +22,11 @@ export function forbidImports({ modules = [], folders = [], message }) {
           return false;
         }
         const target = path.resolve(fileDir, source);
-        return forbiddenDirs.some((dir) => target === dir || target.startsWith(dir + path.sep));
+        const targetModule = target.replace(/\.[cm]?[jt]s$/, "");
+        return (
+          forbiddenDirs.some((dir) => target === dir || target.startsWith(dir + path.sep)) ||
+          forbiddenFiles.includes(targetModule)
+        );
       }
 
       function check(sourceNode) {

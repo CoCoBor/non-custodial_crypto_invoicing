@@ -7,7 +7,7 @@ import type { BlockbookApi } from "../../../src/chains/blockbook.js";
 import type { ChainAdapter, PayoutCheckpoint, PayoutRequest, PayoutResult } from "../../../src/chains/adapter.js";
 import type { EvmRpc } from "../../../src/chains/evm-rpc.js";
 import { createEvmNativeAdapter, createEvmTokenAdapter, EVM_CHAINS } from "../../../src/chains/evm.js";
-import { parseFeeRate } from "../../../src/money/payout-split.js";
+import { parseFeeRate, payoutSplit } from "../../../src/money/payout-split.js";
 import { sealSecret } from "../../../src/security/secret-envelope.js";
 import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
 
@@ -175,7 +175,7 @@ async function nativeSetup() {
     destination: Wallet.createRandom().address,
     destinationKind: "merchant_payout",
     receiveAsset: "eth",
-    feeRate: parseFeeRate("0.05")!,
+    split: payoutSplit({ feeRate: parseFeeRate("0.05")! }),
     minimumAmount: 1n,
     checkpoint: saved.at(-1),
     saveCheckpoint: async (next) => {
@@ -278,7 +278,7 @@ describe("EVM payout: a saved gas top-up whose receipt is not readable yet", () 
       destination: Wallet.createRandom().address,
       destinationKind: "merchant_payout",
       receiveAsset: "usdteth",
-      feeRate: parseFeeRate("0.05")!,
+      split: payoutSplit({ feeRate: parseFeeRate("0.05")! }),
       minimumAmount: 1n,
       checkpoint: saved.at(-1),
       saveCheckpoint: async (next) => {

@@ -1,3 +1,4 @@
+import type { PayoutSplit } from "../chains/adapter.js";
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "./format.js";
 
@@ -47,6 +48,15 @@ export function splitPayout(input: {
   const merchantAmount = received - platformFee - networkCost;
   if (merchantAmount <= 0n) return undefined;
   return { platformFee, merchantAmount };
+}
+
+export function payoutSplit(input: { feeRate: bigint; feeExempt?: bigint }): PayoutSplit {
+  const { feeRate } = input;
+  const feeExempt = input.feeExempt ?? 0n;
+  if (feeRate < 0n || feeRate >= FEE_RATE_SCALE || feeExempt < 0n) {
+    throw new RangeError("invalid payout split input");
+  }
+  return (received, networkCost) => splitPayout({ received, networkCost, feeRate, feeExempt });
 }
 
 /**

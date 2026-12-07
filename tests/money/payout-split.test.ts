@@ -5,6 +5,7 @@ import {
   FEE_RATE_SCALE,
   parseFeeRate,
   payerPaysAskedAmount,
+  payoutSplit,
   splitPayout,
 } from "../../src/money/payout-split.js";
 
@@ -101,6 +102,52 @@ describe("splitPayout", () => {
     assert.throws(() => splitPayout({ received: 1n, networkCost: -1n, feeRate: 0n }), RangeError);
     assert.throws(() => splitPayout({ received: 1n, networkCost: 0n, feeRate: 100_000_000n }), RangeError);
     assert.throws(() => splitPayout({ received: 1n, networkCost: 0n, feeRate: -1n }), RangeError);
+  });
+});
+
+describe("payoutSplit", () => {
+  it("splits like splitPayout with the rate and the exempt money it was built with", () => {
+    const split = payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: 60_000n });
+    assert.deepEqual(split(100_000n, 1_000n), { platformFee: 2_000n, merchantAmount: 97_000n });
+    assert.deepEqual(split(92_000n, 1_000n), { platformFee: 1_600n, merchantAmount: 89_400n });
+    assert.deepEqual(payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: 94_000n })(92_000n, 1_000n), { platformFee: 0n, merchantAmount: 91_000n });
+  });
+
+  it("charges the whole amount when nothing is exempt", () => {
+    assert.deepEqual(payoutSplit({ feeRate: FIVE_PERCENT })(100_000n, 1_000n), { platformFee: 5_000n, merchantAmount: 94_000n });
+  });
+
+  it("takes no fee at a 0% rate", () => {
+    assert.deepEqual(payoutSplit({ feeRate: 0n })(50_000n, 700n), { platformFee: 0n, merchantAmount: 49_300n });
+  });
+
+  it("rounds the fee up", () => {
+    assert.deepEqual(payoutSplit({ feeRate: parseFeeRate("0.005")! })(1_001n, 0n), { platformFee: 6n, merchantAmount: 995n });
+  });
+
+  it("is too small to forward when the network cost takes it all", () => {
+    assert.equal(payoutSplit({ feeRate: FIVE_PERCENT })(500n, 700n), undefined);
+    assert.equal(payoutSplit({ feeRate: 0n })(700n, 700n), undefined);
+    assert.equal(payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: 1_000n })(1_000n, 1_000n), undefined);
+  });
+
+  it("gives the same result as splitPayout for any input", () => {
+    for (let i = 0; i < 2_000; i++) {
+      const received = BigInt(Math.floor(Math.random() * 1e15));
+      const networkCost = BigInt(Math.floor(Math.random() * 1e6));
+      const feeRate = i % 10 === 0 ? 0n : BigInt(Math.floor(Math.random() * 99_999_999));
+      const feeExempt = i % 3 === 0 ? 0n : BigInt(Math.floor(Math.random() * 1e15));
+      assert.deepEqual(
+        payoutSplit({ feeRate, feeExempt })(received, networkCost),
+        splitPayout({ received, networkCost, feeRate, feeExempt }),
+      );
+    }
+  });
+
+  it("refuses an impossible rate or exemption when it is built", () => {
+    assert.throws(() => payoutSplit({ feeRate: FEE_RATE_SCALE }), RangeError);
+    assert.throws(() => payoutSplit({ feeRate: -1n }), RangeError);
+    assert.throws(() => payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: -1n }), RangeError);
   });
 });
 

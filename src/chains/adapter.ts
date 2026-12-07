@@ -67,6 +67,8 @@ export type PayoutCheckpoint = {
   plan: PayoutPlan;
 };
 
+export type PayoutSplit = (received: bigint, networkCost: bigint) => { platformFee: bigint; merchantAmount: bigint } | undefined;
+
 export type PayoutRequest = {
   depositAddress: string;
   depositKey: DepositKey;
@@ -76,14 +78,12 @@ export type PayoutRequest = {
   destinationKind: "merchant_payout" | "refund_route" | "swap_deposit";
   /** Always the deposit's own asset: another coin is reached through a swap. */
   receiveAsset: AssetId;
-  /** The invoice's fee rate in FEE_RATE_SCALE units (src/money/payout-split.ts). */
-  feeRate: bigint;
   /**
-   * Money at the deposit that already paid its platform fee (a refunded
-   * swap's money, routed again): the fee is charged only on the rest.
-   * Omitted: 0. See splitPayout in src/money/payout-split.ts.
+   * The invoice's fee rate, less any money at the deposit that already paid
+   * its platform fee (a refunded swap's money, routed again): the fee is
+   * charged only on the rest. See splitPayout in src/money/payout-split.ts.
    */
-  feeExempt?: bigint;
+  split: PayoutSplit;
   /** Pay out only once the deposit holds at least this much. */
   minimumAmount: bigint;
   /** The last checkpoint this adapter saved for this payout, if any. */

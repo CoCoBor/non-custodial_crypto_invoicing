@@ -21,6 +21,14 @@ const architectureRules = [
       message: "Chain, transaction and money code must not know about HTTP. Keep express in the routes and middleware, and pass plain values in.",
     }),
   },
+  {
+    name: "adapters-not-import-payout-split",
+    files: ["src/transactions/**/*.ts", "src/chains/**/*.ts"],
+    rule: forbidImports({
+      files: ["src/money/payout-split"],
+      message: "Chain adapters get the fee split ready-made: use `request.split(received, networkCost)` from the PayoutRequest. Only core code builds it, with payoutSplit.",
+    }),
+  },
 ];
 
 export default [

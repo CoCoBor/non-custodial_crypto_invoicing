@@ -2,9 +2,8 @@ import bitcore from "bitcore-lib";
 import { z } from "zod";
 import { decimalStrToBigInt } from "../invoice/money.function.js";
 import { ceilDivide } from "../money/format.js";
-import { splitPayout } from "../money/payout-split.js";
 import { openSecret } from "../security/secret-envelope.js";
-import type { PayoutRequest, PayoutResult, Transfer } from "../chains/adapter.js";
+import type { PayoutRequest, PayoutResult, PayoutSplit, Transfer } from "../chains/adapter.js";
 import type { BlockbookApi } from "../chains/blockbook.js";
 
 const BTC_DECIMALS = 8;
@@ -55,12 +54,14 @@ async function getBtcNetworkFee(api: BlockbookApi) {
   return result;
 }
 
+const withoutPlatformFee: PayoutSplit = (received, networkCost) =>
+  received > networkCost ? { platformFee: 0n, merchantAmount: received - networkCost } : undefined;
+
 function calculateBtcPayout(
   total: bigint,
   txSize: number,
   networkFeeRate: bigint,
-  feeRate: bigint,
-  feeExempt: bigint,
+  split: PayoutSplit,
 ):
   | {
       networkFee: bigint;
@@ -80,9 +81,9 @@ function calculateBtcPayout(
 
   const networkFee = btcNetworkFee(txSize, networkFeeRate);
 
-  const split = splitPayout({ received: total, networkCost: networkFee, feeRate, feeExempt });
-  if (split === undefined) return undefined;
-  const { platformFee, merchantAmount } = split;
+  const shares = split(total, networkFee);
+  if (shares === undefined) return undefined;
+  const { platformFee, merchantAmount } = shares;
 
   return {
     networkFee,
@@ -162,8 +163,7 @@ function prepareBtcPayout(input: {
   platformAddress: string;
   merchantAddress: string;
   networkFeeRate: bigint;
-  merchantFeeRate: bigint;
-  feeExempt: bigint;
+  split: PayoutSplit;
   utxos: { txid: string; vout: number; amount: bigint }[];
 }):
   | {
@@ -178,24 +178,23 @@ function prepareBtcPayout(input: {
     platformAddress,
     merchantAddress,
     networkFeeRate,
-    merchantFeeRate,
-    feeExempt,
+    split,
     utxos,
   } = input;
   const inputCount = utxos.length;
   const total = utxos.reduce((sum, u) => sum + u.amount, 0n);
 
-  const payoutFor = (outputAddresses: string[], feeRate: bigint) => {
+  const payoutFor = (outputAddresses: string[], shareOf: PayoutSplit) => {
     const txSize = estimateBtcTxSize(inputCount, outputAddresses);
     if (txSize === undefined) return undefined;
-    const payout = calculateBtcPayout(total, txSize, networkFeeRate, feeRate, feeExempt);
+    const payout = calculateBtcPayout(total, txSize, networkFeeRate, shareOf);
     if (payout === undefined) return undefined;
     return { ...payout, txSize };
   };
 
   const withPlatform = payoutFor(
     [merchantAddress, platformAddress],
-    merchantFeeRate,
+    split,
   );
   if (!withPlatform) return undefined;
 
@@ -207,7 +206,7 @@ function prepareBtcPayout(input: {
 
   const payout =
     withPlatform.platformFee < platformDust
-      ? payoutFor([merchantAddress], 0n)
+      ? payoutFor([merchantAddress], withoutPlatformFee)
       : withPlatform;
   if (payout === undefined) return undefined;
 
@@ -409,8 +408,7 @@ export async function payOutBtc(
       platformAddress,
       merchantAddress: request.destination,
       networkFeeRate,
-      merchantFeeRate: request.feeRate,
-      feeExempt: request.feeExempt ?? 0n,
+      split: request.split,
       utxos,
     });
 

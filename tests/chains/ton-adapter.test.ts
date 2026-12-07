@@ -25,7 +25,7 @@ import { fakeAppEnv } from "../helpers/fake-env.js";
 Object.assign(process.env, fakeAppEnv());
 
 const { createTonAdapter } = await import("../../src/chains/ton.js");
-const { parseFeeRate } = await import("../../src/money/payout-split.js");
+const { parseFeeRate, payoutSplit } = await import("../../src/money/payout-split.js");
 type Adapter = ReturnType<typeof createTonAdapter>;
 type Request = Parameters<Adapter["payout"]>[0];
 type Checkpoint = NonNullable<Request["checkpoint"]>;
@@ -146,7 +146,7 @@ async function fundedDeposit(funded: bigint, destination: Address, fields: Parti
     destination: text(destination),
     destinationKind: "merchant_payout",
     receiveAsset: "ton",
-    feeRate: FEE_RATE,
+    split: payoutSplit({ feeRate: FEE_RATE }),
     minimumAmount: funded,
     checkpoint,
     saveCheckpoint: async (next) => {
@@ -269,7 +269,7 @@ describe("a TON payout through the adapter", () => {
   it("charges the fee only on the part that has not paid it yet (a refunded swap's money)", async () => {
     const refund = await deployedWallet();
     // 5% of (3 − 2) TON = 0.05 TON; the receiver gets 3 − 0.05 − 0.005 TON.
-    const d = await fundedDeposit(FUNDED, refund.address, { destinationKind: "refund_route", feeExempt: toNano("2") });
+    const d = await fundedDeposit(FUNDED, refund.address, { destinationKind: "refund_route", split: payoutSplit({ feeRate: FEE_RATE, feeExempt: toNano("2") }) });
 
     await ton.payout(d.request());
 

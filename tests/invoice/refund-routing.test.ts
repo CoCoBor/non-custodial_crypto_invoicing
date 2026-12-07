@@ -177,7 +177,7 @@ function fakeChain(options: FakeChainOptions = {}) {
     if (total <= 0n || total < request.minimumAmount) {
       return { status: "pending", reason: "the deposit holds less than the minimum" };
     }
-    const split = splitPayout({ received: total, networkCost: NETWORK_COST, feeRate: request.feeRate, feeExempt: request.feeExempt ?? 0n });
+    const split = request.split(total, NETWORK_COST);
     if (split === undefined || split.merchantAmount < (options.dustLimit ?? 0n)) {
       return { status: "too_small", reason: "fake chain: too small" };
     }
@@ -374,7 +374,7 @@ describe("routing money that reaches a closed invoice", () => {
       assert.equal(request?.destination, REFUND);
       assert.equal(request?.destinationKind, "refund_route");
       assert.equal(request?.receiveAsset, "btc");
-      assert.equal(request?.feeRate, FEE_RATE);
+      assert.deepEqual(request?.split(100_000n, 0n), splitPayout({ received: 100_000n, networkCost: 0n, feeRate: FEE_RATE }));
       const txid = chain.broadcastsFor(address)[0]!.txid;
       assert.deepEqual(routeTransfers(invoice, 1), [
         ["refund_route", REFUND, amount.toString(), "confirmed"],

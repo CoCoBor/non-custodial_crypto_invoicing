@@ -6,7 +6,7 @@ import { AbiCoder, id, Wallet } from "ethers";
 import type { ChainAdapter, PayoutCheckpoint, PayoutRequest, PayoutResult } from "../../../src/chains/adapter.js";
 import type { EvmRpc } from "../../../src/chains/evm-rpc.js";
 import { createEvmNativeAdapter, createEvmTokenAdapter, EVM_CHAINS } from "../../../src/chains/evm.js";
-import { parseFeeRate, payerPaysAskedAmount } from "../../../src/money/payout-split.js";
+import { parseFeeRate, payerPaysAskedAmount, payoutSplit } from "../../../src/money/payout-split.js";
 import { ceilDivide } from "../../../src/money/format.js";
 import { sealSecret, type SecretPurpose } from "../../../src/security/secret-envelope.js";
 import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
@@ -139,7 +139,7 @@ for (const spec of CHAINS) {
         destination: newAddress(),
         destinationKind: "merchant_payout",
         receiveAsset: adapter.asset,
-        feeRate: FIVE_PERCENT,
+        split: payoutSplit({ feeRate: FIVE_PERCENT }),
         minimumAmount: amount,
         checkpoint: undefined,
         saveCheckpoint: async (next) => {
@@ -218,7 +218,7 @@ for (const spec of CHAINS) {
     it("pays the native coin at 0%: one transfer, the merchant gets all but its gas", async () => {
       await freshAdapters();
       const received = 10n ** 17n;
-      const d = await fundedDeposit(native, received, { feeRate: 0n });
+      const d = await fundedDeposit(native, received, { split: payoutSplit({ feeRate: 0n }) });
 
       const result = await payUntilPaid(native, d.request);
 
@@ -230,7 +230,7 @@ for (const spec of CHAINS) {
     it("routes native money that already paid its fee as one transfer: no platform transfer and one transfer's gas", async () => {
       await freshAdapters();
       const received = 10n ** 17n;
-      const d = await fundedDeposit(native, received, { destinationKind: "refund_route", feeExempt: received });
+      const d = await fundedDeposit(native, received, { destinationKind: "refund_route", split: payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: received }) });
 
       const result = await payUntilPaid(native, d.request);
 
@@ -421,7 +421,7 @@ for (const spec of CHAINS) {
     it("pays a token at 0%: the platform transfer carries only the gas reimbursement", async () => {
       await freshAdapters();
       const received = 50n * oneToken;
-      const d = await fundedDeposit(token, received, { feeRate: 0n });
+      const d = await fundedDeposit(token, received, { split: payoutSplit({ feeRate: 0n }) });
       const want = await expectedTokenPayout(d, received, 0n);
 
       const result = await payUntilPaid(token, d.request);
@@ -443,7 +443,7 @@ for (const spec of CHAINS) {
       await freshAdapters();
       const received = 1_000n * oneToken;
       const exempt = 600n * oneToken;
-      const d = await fundedDeposit(token, received, { destinationKind: "refund_route", feeExempt: exempt });
+      const d = await fundedDeposit(token, received, { destinationKind: "refund_route", split: payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: exempt }) });
       const want = await expectedTokenPayout(d, received, FIVE_PERCENT);
       const fee = ceilDivide((received - exempt) * FIVE_PERCENT, 10n ** 8n);
 

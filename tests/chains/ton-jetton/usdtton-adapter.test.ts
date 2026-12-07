@@ -14,7 +14,7 @@ import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
 Object.assign(process.env, fakeAppEnv());
 
 const { createTonJettonAdapter } = await import("../../../src/chains/ton.js");
-const { parseFeeRate, payerPaysAskedAmount } = await import("../../../src/money/payout-split.js");
+const { parseFeeRate, payerPaysAskedAmount, payoutSplit } = await import("../../../src/money/payout-split.js");
 const { sealSecret } = await import("../../../src/security/secret-envelope.js");
 const {
   GAS_WALLET_FEE_BUDGET,
@@ -98,7 +98,7 @@ async function paidDeposit(amount: bigint, destination: Address, feeRate = FIVE_
     destination: text(destination),
     destinationKind: "merchant_payout",
     receiveAsset: "usdtton",
-    feeRate,
+    split: payoutSplit({ feeRate }),
     minimumAmount: amount,
     checkpoint,
     saveCheckpoint: async (next) => {
@@ -317,7 +317,7 @@ describe("a USDT-on-TON payout", () => {
 
   it("charges the fee only on the part that has not paid it yet (a refunded swap's money); the gas is still reimbursed", async () => {
     const refund = await em.deployedWallet(payer);
-    const d = await paidDeposit(30_000_000n, refund.address, FIVE_PERCENT, { destinationKind: "refund_route", feeExempt: 20_000_000n });
+    const d = await paidDeposit(30_000_000n, refund.address, FIVE_PERCENT, { destinationKind: "refund_route", split: payoutSplit({ feeRate: FIVE_PERCENT, feeExempt: 20_000_000n }) });
     const platformBefore = await usdt.balanceOf(platform.address);
 
     const result = await payToEnd(d);

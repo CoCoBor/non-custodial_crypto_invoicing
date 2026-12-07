@@ -16,11 +16,11 @@ import type {
   PayoutCheckpoint,
   PayoutRequest,
   PayoutResult,
+  PayoutSplit,
   Transfer,
 } from "../chains/adapter.js";
 import { env } from "../config/env.js";
 import { ceilDivide } from "../money/format.js";
-import { splitPayout } from "../money/payout-split.js";
 import { openSecret, type SealedSecret } from "../security/secret-envelope.js";
 import { LATE_PAYMENT_NOTE_PREFIX } from "../swap/near.js";
 
@@ -92,10 +92,6 @@ export const TX_LIFETIME_SECONDS = 300;
 export const EXPIRY_MARGIN_SECONDS = 60;
 // A deposit wallet has few transactions (payments in, one payout out).
 const RECENT_TX_LIMIT = 20;
-
-// Merchant fee rates have 8 decimals: "0.005" = 0.5% = 500,000 / 10^8.
-const FEE_RATE_DECIMALS = 8;
-const FEE_RATE_SCALE = 10n ** BigInt(FEE_RATE_DECIMALS);
 
 // Amounts (nanoton) come as integer strings.
 const u64String = z.string().regex(/^(?:0|[1-9][0-9]*)$/);
@@ -402,14 +398,14 @@ export async function getTonPayments(
 // The receiver gets merchantAmount exactly. The fee budget and the platform
 // fee stay behind and go to the platform in message 2, minus what the chain
 // really charges.
-function planTonPayout(total: bigint, feeRate: bigint, feeExempt: bigint) {
-  if (total < 0n || feeRate < 0n || feeRate >= FEE_RATE_SCALE) {
+function planTonPayout(total: bigint, split: PayoutSplit) {
+  if (total < 0n) {
     throw new RangeError("invalid TON payout input");
   }
-  const split = splitPayout({ received: total, networkCost: TON_PAYOUT_FEE, feeRate, feeExempt });
-  if (split === undefined) return undefined;
+  const shares = split(total, TON_PAYOUT_FEE);
+  if (shares === undefined) return undefined;
 
-  return { networkFee: TON_PAYOUT_FEE, ...split };
+  return { networkFee: TON_PAYOUT_FEE, ...shares };
 }
 
 // ---------- Signing ----------
@@ -510,8 +506,7 @@ async function prepareTonPayout(input: {
   depositAddress: string;
   merchantAddress: string;
   platformAddress: string;
-  feeRate: bigint;
-  feeExempt: bigint;
+  split: PayoutSplit;
   toCrypto: string;
   sealedDepositKey: SealedSecret | null | undefined;
   // The deposit must hold at least this much (the accepted amount, tolerance included).
@@ -519,7 +514,7 @@ async function prepareTonPayout(input: {
   // The invoice lifetime, for the storage-fee allowance.
   lifetimeMinutes: number;
 }): Promise<PreparedPayout> {
-  const { api, depositAddress, merchantAddress, platformAddress, feeRate, feeExempt } = input;
+  const { api, depositAddress, merchantAddress, platformAddress, split } = input;
   const fundsAt = `All funds are still at deposit address ${depositAddress}.`;
 
   function wait(why: string): PreparedPayout {
@@ -588,7 +583,7 @@ async function prepareTonPayout(input: {
     return wait("the deposit holds less than expected");
   }
 
-  const plan = planTonPayout(account.balance, feeRate, feeExempt);
+  const plan = planTonPayout(account.balance, split);
   if (plan === undefined) return { kind: "too_small" };
 
   // Who receives: the merchant, or NEAR's deposit address for a swap.
@@ -881,8 +876,7 @@ export async function payOutTon(
       depositAddress,
       merchantAddress: request.destination,
       platformAddress,
-      feeRate: request.feeRate,
-      feeExempt: request.feeExempt ?? 0n,
+      split: request.split,
       toCrypto: request.receiveAsset,
       sealedDepositKey,
       // The same minimum the watcher confirmed at, tolerance included.
