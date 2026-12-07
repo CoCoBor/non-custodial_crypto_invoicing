@@ -17,11 +17,7 @@ import { connectToMongoDb, disconnectFromMongoDB } from "../../src/infrastructur
 import { runWatcherPass, type WatcherPorts } from "../../src/invoice/invoice.watcher.js";
 import { unusedSwap } from "../helpers/fake-swap.js";
 
-// Work an adapter does after a proven payout, which must not hold it up
-// (owner decision 2026-11-20: a Tron invoice is completed once the USDT is
-// final; the leftover TRX goes back to the gas wallet afterwards). Watcher
-// passes with the chain faked at the registry seam.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test
+// DECISION: (owner, 2026-11-20) a Tron invoice is completed once the USDT is final; the leftover TRX goes back afterwards.
 
 const NOW = Date.parse("2026-11-20T12:00:00Z");
 const MINUTE = 60_000;
@@ -60,7 +56,6 @@ async function merchant() {
   return userId;
 }
 
-/** A confirmed USDT-on-Tron invoice, paid in one transaction. */
 async function confirmedInvoice(fields: Record<string, unknown> = {}) {
   const invoiceId = randomUUID();
   invoiceIds.push(invoiceId);
@@ -93,13 +88,6 @@ type AfterPayout = (request: AfterPayoutRequest) => Promise<AfterPayoutResult>;
 
 const LATE = 20_000_000n;
 
-/**
- * A chain whose payout saves its plan on the first call and proves it on the
- * next: F1 at 5% with a network cost of 1 USDT, on the invoice amount (the
- * merchant payout) or on LATE (a refund route). `afterPayout` is the work
- * after a proven payout; omit it for a chain that has none (EVM, TON, BTC).
- * Other tests' invoices on the same database get "pending" from both.
- */
 function fakeChain(deposit: string, afterPayout?: AfterPayout) {
   const payments = new Map<string, ChainPayment[]>();
   const afterCalls: AfterPayoutRequest[] = [];
@@ -160,7 +148,6 @@ type Stored = { kind: string; to: string; amount: string; txid: string; status: 
 const transfersOf = (invoice: Record<string, unknown> | null) =>
   ((invoice?.transfers ?? []) as Stored[]).map((t) => [t.kind, t.status, ...(t.payout === undefined ? [] : [t.payout])]);
 
-/** Passes a minute apart, from `from`. */
 async function passes(chain: ReturnType<typeof fakeChain>, from: number, count: number) {
   for (let i = 0; i < count; i += 1) await runWatcherPass(chain.ports(from + i * MINUTE));
 }
@@ -365,7 +352,6 @@ describe("work after a proven payout (the Tron gas sweep)", () => {
     await passes(chain, NOW + 2 * MINUTE, 1);
     landed = false;
 
-    // Late money, routed to the refund address.
     chain.pay({ txid: "tx-late", amount: LATE, confirmations: 1, seenAt: NOW + 3 * MINUTE });
     const late = NOW + 10 * MINUTE;
     await runWatcherPass(chain.ports(late));

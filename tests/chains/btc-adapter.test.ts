@@ -8,20 +8,13 @@ import type { PayoutCheckpoint, PayoutRequest } from "../../src/chains/adapter.j
 import { createBtcAdapter } from "../../src/chains/btc.js";
 import { parseFeeRate, payoutSplit } from "../../src/money/payout-split.js";
 
-// The BTC chain adapter's payout steps, with Blockbook stubbed. Signing is
-// real (bitcore); nothing reaches a node. The Blockbook replies are written
-// in the shapes the code already parses, not recorded from a node: this
-// proves the save-before-broadcast order and the proof, not Blockbook's
-// format. A regtest node (ticket 16) is what proves the chain side.
-
-const PLATFORM = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"; // P2WPKH, 22-byte script
-const MERCHANT = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"; // P2PKH, 25-byte script
-const FEE_RATE_PER_KB = 10_000n; // sat/kB, as Blockbook's "0.0001" BTC/kB
+const PLATFORM = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+const MERCHANT = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+const FEE_RATE_PER_KB = 10_000n;
 const btc = createBtcAdapter({ platformAddress: PLATFORM });
 
 type Chain = {
   utxos: { txid: string; vout: number; value: string; confirmations: number }[];
-  /** Confirmations per txid; a txid not here is unknown to the node (404). */
   known: Map<string, number>;
   events: string[];
   broadcast: string[];
@@ -58,7 +51,6 @@ function txid(name: string) {
   return createHash("sha256").update(name).digest("hex");
 }
 
-/** A fresh deposit holding `amounts` in confirmed outputs, and a request builder. */
 async function fundedDeposit(amounts: bigint[], fields: Partial<PayoutRequest> = {}) {
   const deposit = await btc.newDeposit();
   const chain: Chain = {
@@ -90,9 +82,6 @@ async function fundedDeposit(amounts: bigint[], fields: Partial<PayoutRequest> =
   return { deposit, chain, saved, request, refuseSaves: () => (allowSave = false) };
 }
 
-// One P2PKH input, outputs to MERCHANT (25-byte script) and PLATFORM (22):
-// 10 + 148 + (25 + 9) + (22 + 9) = 223 bytes; 223 × 10,000 / 1,000 = 2,230 sat.
-// 100,000 sat at 5%: platform 5,000; merchant 100,000 − 5,000 − 2,230 = 92,770.
 const RECEIVED = 100_000n;
 const NETWORK_COST = 2_230n;
 const PLATFORM_FEE = 5_000n;
@@ -176,7 +165,6 @@ describe("a BTC payout through the adapter", () => {
 
     const tx = new bitcore.Transaction(d.saved[0]!.state);
     assert.equal(tx.inputs.length, 2);
-    // A second input adds 148 bytes: 371 bytes, 3,710 sat.
     assert.equal(d.saved[0]!.plan.networkCost, 3_710n);
     assert.equal(d.saved[0]!.plan.transfers[0]!.amount, RECEIVED - PLATFORM_FEE - 3_710n);
   });
@@ -191,7 +179,6 @@ describe("a BTC payout through the adapter", () => {
   });
 
   it("charges the fee only on money that has not paid it yet, and sends no platform transfer when none is due", async () => {
-    // 5% of (100,000 − 60,000) = 2,000; merchant 100,000 − 2,000 − 2,230 = 95,770.
     const part = await fundedDeposit([RECEIVED], { destinationKind: "refund_route", split: payoutSplit({ feeRate: parseFeeRate("0.05")!, feeExempt: 60_000n }) });
     await btc.payout(part.request());
     assert.equal(part.saved[0]!.plan.platformFee, 2_000n);

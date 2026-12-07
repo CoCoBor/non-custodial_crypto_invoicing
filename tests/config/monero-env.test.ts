@@ -4,9 +4,6 @@ import { describe, it } from "node:test";
 
 import { fakeAppEnv } from "../helpers/fake-env.js";
 
-// The Monero settings in src/config/env.ts, loaded in a child process with
-// fake config only (DOTENV_CONFIG_PATH=/dev/null: the real .env is never read).
-
 const PRINT = `
 const { env } = await import("./src/config/env.ts");
 console.log(JSON.stringify({

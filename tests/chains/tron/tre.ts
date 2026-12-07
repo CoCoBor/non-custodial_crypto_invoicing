@@ -8,14 +8,6 @@ import { createTronApi, createTronBlockbookIndex, type TronApi, type TronTokenIn
 import { signTronTx } from "../../../src/chains/tron-tx.js";
 import token from "../evm/TestToken.runtime.json" with { type: "json" };
 
-// A throwaway Tron node (TronBox Runtime Environment) in Docker for the
-// Tron payout tests. Never mainnet: TRE makes its own chain with ten funded
-// accounts. It produces a block only when a transaction arrives, and every
-// block is solidified at once.
-//
-// The test token is the EVM tests' TestToken. TRE can't put code at an
-// address, so it is deployed at a new address and the adapter is given it.
-
 const run = promisify(execFile);
 const IMAGE = "tronbox/tre:2.0.0";
 const CONTAINER = "merchant-test-tron";
@@ -31,7 +23,6 @@ export async function dockerUnavailable(): Promise<string | undefined> {
   }
 }
 
-/** Wraps init code around the runtime code: copy it to memory and return it. */
 function creationCode(runtime: string): string {
   const length = runtime.length / 2;
   const init = "61" + length.toString(16).padStart(4, "0") + "80" + "61000d" + "6000" + "39" + "6000" + "f3";
@@ -41,7 +32,6 @@ function creationCode(runtime: string): string {
 export type TronNode = Awaited<ReturnType<typeof startTron>>;
 
 export async function startTron() {
-  // Left behind by a run that was killed before its cleanup.
   await run("docker", ["rm", "-f", CONTAINER]).catch(() => undefined);
   await run("docker", ["run", "-d", "--rm", "--name", CONTAINER, "-p", "127.0.0.1::9090", IMAGE], { timeout: 300_000 });
   const stop = async () => {
@@ -54,7 +44,6 @@ export async function startTron() {
     if (hostPort === undefined) throw new Error(`no host port for ${CONTAINER}: ${stdout}`);
     const url = `http://127.0.0.1:${hostPort}`;
 
-    // Test-side calls throw on any error; the adapter gets the real client.
     async function post<T = any>(path: string, body: unknown = {}): Promise<T> {
       const response = await fetch(url + path, { method: "POST", body: JSON.stringify(body) });
       const reply = (await response.json()) as T & { Error?: string };
@@ -62,7 +51,6 @@ export async function startTron() {
       return reply;
     }
 
-    // Ready once the dev accounts are funded; their keys are printed in the log.
     let keys: string[] = [];
     const started = Date.now();
     for (;;) {
@@ -74,7 +62,6 @@ export async function startTron() {
           if ((account.balance ?? 0) > 0) break;
         }
       } catch {
-        // not up yet
       }
       if (Date.now() - started > 90_000) throw new Error("the Tron node did not start");
       await sleep(500);
@@ -88,7 +75,6 @@ export async function startTron() {
       return { number: BigInt(block.block_header.raw_data.number), blockId: block.blockID as string, timestamp: block.block_header.raw_data.timestamp as number };
     }
 
-    /** Waits until `txid` is in a solidified block; returns its transaction info. */
     async function landed(txid: string): Promise<any> {
       for (let i = 0; i < 100; i += 1) {
         const info = await post("/walletsolidity/gettransactioninfobyid", { value: txid });
@@ -127,11 +113,9 @@ export async function startTron() {
       post,
       head,
       landed,
-      /** The backend's real Tron client, pointed at this node. */
       api: createTronApi({ baseUrl: url, sendApiKey: false }) as TronApi,
       funder,
 
-      /** A genesis account (10,000 TRX) no other test uses, e.g. for a gas wallet. */
       freshFundedAccount() {
         const account = accounts[nextGasAccount];
         nextGasAccount += 1;
@@ -151,7 +135,6 @@ export async function startTron() {
         return BigInt(reply.chainParameter.find((p: { key: string }) => p.key === key)?.value ?? 0);
       },
 
-      /** Sends TRX, signed locally; waits until it lands. */
       async sendTrx(from: { key: string; address: string }, to: string, amount: bigint): Promise<string> {
         const ref = await head();
         const now = Date.now();
@@ -161,12 +144,10 @@ export async function startTron() {
         await landed(signed.txid);
         return signed.txid;
       },
-      /** Makes the node produce a block (it only does when a transaction arrives). */
       async tick() {
         await node.sendTrx(funder, accounts[9]!.address, 1n);
       },
 
-      /** Deploys the test token (energy paid by the caller only, as for USDT callers). */
       async deployToken(decimals: number): Promise<string> {
         const built = await post("/wallet/deploycontract", {
           owner_address: funder.address,
@@ -178,11 +159,10 @@ export async function startTron() {
           name: "TestToken",
           visible: true,
         });
-        // deploycontract answers the unsigned transaction itself.
         await signAndSend(built, funder.key);
         await landed(built.txID);
         const contract = tronAddressFromBytes(Buffer.from(built.contract_address, "hex"));
-        // Tron USDT's transfer returns false; the adapter reads Transfer logs, so this returns nothing.
+        // WHY: Tron USDT's transfer returns false and the adapter reads Transfer logs, so the test token returns nothing.
         await call(funder, contract, "setup(uint8,bool)", ["uint8", "bool"], [decimals, true]);
         return contract;
       },
@@ -196,13 +176,11 @@ export async function startTron() {
         });
         return BigInt("0x" + reply.constant_result[0]);
       },
-      /** A payer sends `units` of the token to `to` with a real transfer. Returns the txid. */
       async payToken(contract: string, to: string, units: bigint, from = funder): Promise<string> {
         await call(funder, contract, "mint(address,uint256)", ["address", "uint256"], [evmFormOfTronAddress(from.address), units]);
         const { txid } = await call(from, contract, "transfer(address,uint256)", ["address", "uint256"], [evmFormOfTronAddress(to), units]);
         return txid;
       },
-      /** What `txid` burned (fee, sun) and its energy and bandwidth, from its transaction info. */
       async costOf(txid: string) {
         const info = await landed(txid);
         return {
@@ -221,13 +199,6 @@ export async function startTron() {
   }
 }
 
-/**
- * A Blockbook index answered from the node's own blocks, through the real
- * Blockbook index client: `details=txids` lists every transaction with a
- * Transfer log from or to the address, of any token contract (a fake token
- * included), newest first. Test-only: the reply shape follows Blockbook's
- * openapi, not a recorded NOWNodes reply.
- */
 export function blockbookIndexShim(node: TronNode, options: { pageSize?: number } = {}): TronTokenIndex & { calls: string[] } {
   const calls: string[] = [];
   const byAddress = new Map<string, string[]>();

@@ -12,11 +12,6 @@ import { sealSecret } from "../../src/security/secret-envelope.js";
 import { runWebhookPass, statusEventId } from "../../src/webhooks/webhook-pass.js";
 import { unusedSwap } from "../helpers/fake-swap.js";
 
-// Every status change reaches the merchant's webhook outbox as its own event,
-// in order, once: real watcher passes write the changes, real webhook passes
-// read them. Fakes only at the chain and HTTP ports.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test
-
 const NOW = Date.parse("2026-11-18T12:00:00Z");
 const MINUTE = 60_000;
 const AMOUNT = 100_000n;
@@ -57,7 +52,6 @@ async function merchantWithWebhook(): Promise<string> {
   return userId;
 }
 
-/** A paid BTC invoice whose "confirmed" was already announced. */
 async function confirmedInvoice(userId: string) {
   const invoiceId = randomUUID();
   invoiceIds.push(invoiceId);
@@ -85,7 +79,6 @@ async function confirmedInvoice(userId: string) {
 
 type FakePayout = (request: PayoutRequest) => Promise<PayoutResult>;
 
-/** Saves a checkpoint (confirmed → processing), then proves it at once (→ completed). */
 const paysAtOnce: FakePayout = async (request) => {
   const transfers: Transfer[] = [
     { kind: "merchant_payout", to: request.destination, amount: 94_000n, txid: `out-${request.depositAddress}` },
@@ -95,7 +88,6 @@ const paysAtOnce: FakePayout = async (request) => {
   return { status: "paid", transfers };
 };
 
-/** Saves a checkpoint (confirmed → processing), then fails (→ failed). */
 const failsAfterSaving: FakePayout = async (request) => {
   await request.saveCheckpoint({ state: "signed", plan: { transfers: [], platformFee: 5_000n, networkCost: 1_000n } });
   return { status: "failed", message: "the fake chain refused it", transfers: [] };
@@ -168,7 +160,7 @@ describe("every status change is its own webhook event", () => {
     await watch();
     await webhookPass(now);
 
-    now = NOW + 9 * 24 * 60 * MINUTE; // past the window and its 24-hour grace
+    now = NOW + 9 * 24 * 60 * MINUTE;
     await watch();
     await webhookPass(now);
 
@@ -186,7 +178,7 @@ describe("every status change is its own webhook event", () => {
     const { invoiceId } = await confirmedInvoice(await merchantWithWebhook());
     const watch = watcher(() => NOW, new Map(), paysAtOnce);
 
-    await watch(); // confirmed → processing → completed, inside one watcher pass
+    await watch();
     await webhookPass(NOW);
 
     const events = await statusEvents(invoiceId);
@@ -228,12 +220,12 @@ describe("every status change is its own webhook event", () => {
     const watch = watcher(() => now, payments, paysAtOnce);
 
     payments.set(created.address, [{ txid: "tx-1", amount: AMOUNT, confirmations: 0 }]);
-    await watch(); // waiting → confirming
+    await watch();
     payments.set(created.address, [{ txid: "tx-1", amount: AMOUNT, confirmations: 1 }]);
     now += MINUTE;
-    await watch(); // confirming → confirmed
+    await watch();
     now += MINUTE;
-    await watch(); // confirmed → processing → completed
+    await watch();
     await webhookPass(now);
 
     assert.deepEqual(
@@ -246,11 +238,10 @@ describe("every status change is its own webhook event", () => {
     const { invoiceId } = await confirmedInvoice(await merchantWithWebhook());
     const watch = watcher(() => NOW, new Map(), failsAfterSaving);
 
-    await watch(); // confirmed → processing → failed
+    await watch();
     await webhookPass(NOW);
-    // The operator's retry is a database edit, so no code path logs it.
     await db.collection("invoices").updateOne({ invoice_id: invoiceId }, { $set: { status: "confirmed" } });
-    await watch(); // confirmed → processing → failed, again
+    await watch();
     await webhookPass(NOW + MINUTE);
 
     const events = await statusEvents(invoiceId);
@@ -307,7 +298,6 @@ describe("every status change is its own webhook event", () => {
     const before = await db.collection("invoices").findOne({ invoice_id: invoiceId });
 
     await webhookPass(NOW);
-    // Undo the marking, as a crash right after recording would have left it.
     await db.collection("invoices").updateOne(
       { invoice_id: invoiceId },
       {

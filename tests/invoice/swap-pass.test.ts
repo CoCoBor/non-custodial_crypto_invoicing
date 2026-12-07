@@ -16,14 +16,10 @@ import {
 } from "../../src/webhooks/webhook-pass.js";
 import { fakeSwap } from "../helpers/fake-swap.js";
 
-// Swap mode in a watcher pass: a BTC deposit swapped into USDC on Ethereum,
-// with the chains and the swap provider faked at their ports.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test.
-
 const NOW = Date.parse("2026-11-18T12:00:00Z");
 const MINUTE = 60_000;
-const PAID = 100_000n; // satoshi at the deposit
-const COST = 1_000n; // the fake BTC payout's network cost
+const PAID = 100_000n;
+const COST = 1_000n;
 const MERCHANT_USDC = "0x000000000000000000000000000000000000dEaD";
 const REFUND_BTC = "merchant-refund-btc";
 const PLATFORM = "platform-btc";
@@ -36,8 +32,7 @@ before(async () => {
   db = await connectToMongoDb();
 });
 
-// Each pass looks at every open invoice: an earlier test's invoice must not
-// meet this test's fakes.
+// WHY: each pass looks at every open invoice: an earlier test's invoice must not meet this test's fakes.
 beforeEach(async () => {
   await db.collection("invoices").deleteMany({ invoice_id: { $in: invoiceIds } });
 });
@@ -66,7 +61,6 @@ async function merchant(addresses: { refund?: Record<string, string>; payout?: R
   return userId;
 }
 
-/** A swap-mode invoice whose BTC payment is confirmed: the next pass pays it into the swap. */
 async function confirmedSwapInvoice(userId: string, fields: Record<string, unknown> = {}) {
   const invoiceId = randomUUID();
   invoiceIds.push(invoiceId);
@@ -98,12 +92,6 @@ async function confirmedSwapInvoice(userId: string, fields: Record<string, unkno
 
 type Deposit = { payments: ChainPayment[]; spent: Set<string> };
 
-/**
- * A BTC chain whose payout sweeps every confirmed, unspent payment at the
- * deposit with F1 and a network cost of `cost` (estimated as `estimate`),
- * sends nothing before its checkpoint is saved, and sends a saved one once.
- * Plus a USDC chain where the provider's deliveries show up.
- */
 function fakeChains(options: { cost?: bigint; estimate?: bigint } = {}) {
   const cost = options.cost ?? COST;
   const deposits = new Map<string, Deposit>();
@@ -146,7 +134,6 @@ function fakeChains(options: { cost?: bigint; estimate?: bigint } = {}) {
     const plan = {
       transfers: [
         { kind: request.destinationKind, to: request.destination, amount: split.merchantAmount, txid },
-        // Like the real adapters: no platform transfer when no fee is due.
         ...(split.platformFee > 0n ? [{ kind: "platform_fee" as const, to: PLATFORM, amount: split.platformFee, txid }] : []),
       ],
       platformFee: split.platformFee,
@@ -191,15 +178,12 @@ function fakeChains(options: { cost?: bigint; estimate?: bigint } = {}) {
     chains: { btc, usdceth },
     broadcasts,
     broadcastsFrom: (address: string) => broadcasts.filter((b) => b.depositAddress === address),
-    /** A payment reaches the BTC deposit (the payer, or the provider's refund). */
     pay(address: string, txid: string, amount: bigint) {
       deposit(address).payments.push({ txid, amount, confirmations: 1, seenAt: NOW });
     },
-    /** The payer's payment, already confirmed before the test. */
     paid(address: string, txid: string) {
       deposit(address).payments.push({ txid, amount: PAID, confirmations: 1, seenAt: NOW - 10 * MINUTE });
     },
-    /** A payment to `address` on the USDC chain; the same txid again updates it. */
     deliver(address: string, txid: string, amount: bigint, confirmations = 1) {
       const others = (deliveries.get(address) ?? []).filter((p) => p.txid !== txid);
       deliveries.set(address, [...others, { txid, amount, confirmations }]);
@@ -218,7 +202,6 @@ function setUp(options: Parameters<typeof fakeChains>[0] = {}, answer?: Paramete
   return {
     chain,
     swap,
-    /** One pass, `minutes` after the previous one (closed invoices are looked at every 5 minutes). */
     async pass(minutes = 6) {
       now += minutes * MINUTE;
       await runWatcherPass(ports);
@@ -237,7 +220,6 @@ const transfers = (invoice: Record<string, unknown> | null, payout?: number) =>
     .filter((t) => t.payout === payout)
     .map((t) => [t.kind, t.to, t.amount, t.status]);
 
-// F1 on 100,000 sat at 5% with a 1,000 cost: 5,000 to the platform, 94,000 into the swap.
 const FEE = 5_000n;
 const INTO_SWAP = PAID - FEE - COST;
 
@@ -283,7 +265,7 @@ describe("a swap-mode invoice paid in BTC, received in USDC", () => {
     const { invoiceId, address, payment } = await confirmedSwapInvoice(await merchant());
     t.chain.paid(address, payment);
     await t.pass();
-    await t.pass(); // the deposit transfer is proven
+    await t.pass();
     assert.equal((await invoiceNow(invoiceId))?.status, "processing");
     assert.deepEqual(t.swap.starts, [{ provider: "near_intents", depositAddress: "swap-deposit-1", txid: "btc-tx-1" }], "told the provider the deposit was sent");
 
@@ -312,7 +294,7 @@ describe("a swap-mode invoice paid in BTC, received in USDC", () => {
     await t.pass();
 
     t.swap.setStatus("swap-deposit-1", { status: "SUCCESS", amountOut: 650_000n, deliveryTxids: ["0xfeed"] });
-    t.chain.deliver(MERCHANT_USDC, "0xother", 650_000n); // someone else's payment to the merchant
+    t.chain.deliver(MERCHANT_USDC, "0xother", 650_000n);
     await t.pass();
     let invoice = await invoiceNow(invoiceId);
     assert.equal(invoice?.status, "processing");
@@ -430,7 +412,6 @@ describe("a swap-mode invoice paid in BTC, received in USDC", () => {
 });
 
 describe("a refunded swap", () => {
-  /** A swap invoice whose deposit reached the provider, which then refunds `refunded` to the deposit. */
   async function refundedSwap(t: ReturnType<typeof setUp>, userId: string, refunded = 92_000n) {
     const { invoiceId, address, payment } = await confirmedSwapInvoice(userId);
     t.chain.paid(address, payment);
@@ -462,7 +443,7 @@ describe("a refunded swap", () => {
     await t.pass();
 
     const invoice = await invoiceNow(invoiceId);
-    // The fee was taken before the swap (owner decision 2026-11-19): 92,000 − 1,000 network cost.
+    // DECISION: fee charged once (owner, 2026-11-19): money back from a swap already paid it; only the network cost comes off.
     assert.deepEqual(transfers(invoice, 1), [["refund_route", REFUND_BTC, "91000", "confirmed"]]);
     assert.equal(invoice?.refund_routes?.[0]?.platform_fee, "0");
     assert.equal(invoice?.refund_routes?.[0]?.source, "refund_address");
@@ -495,7 +476,7 @@ describe("a refunded swap", () => {
     assert.equal(route?.swap?.deposit_address, "swap-deposit-2");
     assert.equal(route?.swap?.amount_in, "91000", "no second fee on the refunded money");
 
-    await t.pass(); // the route's deposit transfer is proven
+    await t.pass();
     invoice = await invoiceNow(invoiceId);
     assert.equal(invoice?.refund_routes?.[0]?.state, "swapping");
     assert.deepEqual(transfers(invoice, 1), [["swap_deposit", "swap-deposit-2", "91000", "confirmed"]]);
@@ -550,7 +531,6 @@ describe("a refunded swap", () => {
     const invoice = await invoiceNow(invoiceId);
     assert.equal(invoice?.refund_routes?.[1]?.source, "refund_address");
     assert.equal(t.swap.quotes.length, 2);
-    // The swap and the fallback swap came back: still no second fee, only the network cost.
     assert.deepEqual(transfers(invoice, 2), [["refund_route", REFUND_BTC, "84000", "confirmed"]]);
   });
 
@@ -566,7 +546,6 @@ describe("a refunded swap", () => {
 
     const invoice = await invoiceNow(invoiceId);
     assert.deepEqual(transfers(invoice, 1), [["refund_route", REFUND_BTC, "91000", "confirmed"]]);
-    // 50,000 − ceil(50,000 × 5%) − 1,000
     assert.deepEqual(transfers(invoice, 2), [
       ["refund_route", REFUND_BTC, "46500", "confirmed"],
       ["platform_fee", PLATFORM, "2500", "confirmed"],
@@ -582,7 +561,6 @@ describe("a refunded swap", () => {
     await t.pass();
 
     const invoice = await invoiceNow(invoiceId);
-    // 142,000 at the deposit, 92,000 of it already paid: fee 5% × 50,000 = 2,500.
     assert.deepEqual(transfers(invoice, 1), [
       ["refund_route", REFUND_BTC, "138500", "confirmed"],
       ["platform_fee", PLATFORM, "2500", "confirmed"],
@@ -623,7 +601,6 @@ describe("a refunded fallback swap", () => {
     await t.pass();
     assert.equal((await invoiceNow(invoiceId))?.status, "completed");
 
-    // Late money, no BTC address: swapped to the receive coin, its fee taken once.
     t.chain.pay(address, "late-1", 50_000n);
     await t.pass();
     await t.pass();
@@ -634,7 +611,6 @@ describe("a refunded fallback swap", () => {
       ["platform_fee", PLATFORM, "2500", "confirmed"],
     ]);
 
-    // That swap is refunded: the money is held, then forwarded once there is an address.
     t.swap.setStatus("swap-deposit-2", { status: "REFUNDED", refundedAmount: 46_000n });
     await t.pass();
     t.chain.pay(address, "provider-refund-2", 46_000n);
@@ -653,7 +629,6 @@ describe("a refunded fallback swap", () => {
 describe("one route that sweeps two late payments", () => {
   const WEEK_AND_A_DAY = (7 * 24 + 25) * 60;
 
-  /** A completed swap invoice, then two late payments that reach the deposit before any route starts. */
   async function completedWithTwoLatePayments(t: ReturnType<typeof setUp>, userId: string) {
     const { invoiceId, address, payment } = await confirmedSwapInvoice(userId);
     t.chain.paid(address, payment);
@@ -678,7 +653,6 @@ describe("one route that sweeps two late payments", () => {
     await t.pass();
     await t.pass();
     let invoice = await invoiceNow(invoiceId);
-    // 80,000 − ceil(80,000 × 5%) − 1,000
     assert.deepEqual(transfers(invoice, 1), [
       ["swap_deposit", "swap-deposit-2", "75000", "confirmed"],
       ["platform_fee", PLATFORM, "4000", "confirmed"],
@@ -815,17 +789,17 @@ describe("swap status changes in the merchant's webhook outbox", () => {
       await webhookPass(t.now());
     };
 
-    await step(); // quoted, paid into the swap
-    await step(); // the deposit transfer is proven
+    await step();
+    await step();
     t.swap.setStatus("swap-deposit-1", { status: "REFUNDED", refundedAmount: 92_000n, refundReason: "slippage" });
     await step();
     t.chain.pay(address, "provider-refund-1", 92_000n);
-    await step(); // no BTC refund or payout address: the fallback swap is quoted
-    await step(); // its deposit transfer is proven
+    await step();
+    await step();
     t.swap.setStatus("swap-deposit-2", { status: "SUCCESS", deliveryTxids: ["0x0bad"] });
     t.chain.deliver(MERCHANT_USDC, "0x0bad", 590_000n);
     await step();
-    await step(); // nothing new
+    await step();
 
     const events = await outbox(invoiceId);
     const ids = events.map((e) => e.eventId);

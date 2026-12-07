@@ -7,13 +7,6 @@ import { after, before, describe, it } from "node:test";
 
 import type { Db } from "mongodb";
 
-// XMR invoices over HTTP, with the real chain registry: the xmr adapter is
-// pointed (MONERO_WALLET_RPC_URL, set before the app loads) at a stand-in
-// for monero-wallet-rpc that answers create_address. The regtest suite
-// (tests/chains/monero/xmr-payouts.test.ts) covers the real wallet.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test
-
-// Mainnet subaddresses from Monero's tests/functional_tests/validate_address.py.
 const SUBADDRESSES = [
   "8AsN91rznfkBGTY8psSNkJBg9SZgxxGGRUhGwRptBhgr5XSQ1XzmA9m8QAnoxydecSh5aLJXdrgXwTDMMZ1AuXsN1EX5Mtm",
   "86kKnBKFqzCLxtK1Jmx2BkNBDBSMDEVaRYMMyVbeURYDWs8uNGDZURKCA5yRcyMxHzPcmCf1q2fSdhQVcaKsFrtGRsdGfNk",
@@ -96,7 +89,7 @@ describe("XMR invoices", () => {
     assert.equal(invoice?.address, SUBADDRESSES[index % 2]);
     assert.equal(invoice?.subaddress_index, index);
     assert.equal(invoice?.private?.private_key ?? undefined, undefined);
-    assert.equal(invoice?.amount, "100000000000"); // $25 at $250/XMR = 0.1 XMR, 12 decimals
+    assert.equal(invoice?.amount, "100000000000");
   });
 
   it("answers 503 and creates nothing when the platform wallet does not answer", async () => {

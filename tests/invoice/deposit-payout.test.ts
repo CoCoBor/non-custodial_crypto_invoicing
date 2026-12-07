@@ -11,18 +11,10 @@ import { followSwap, sendPayout, type PayoutPorts, type PayoutSlot, type PayoutT
 import { merchantPayoutSlot } from "../../src/invoice/invoice.watcher.js";
 import { fakeSwap } from "../helpers/fake-swap.js";
 
-// The deposit-payout routine run against both of its slots: the merchant
-// payout (the invoice's own fields) and a refund route (refund_routes[n]).
-// Each case is written once and run for both, so the two flows are shown to
-// pay out and follow a swap alike; only what each final step is called
-// differs. Chains and the swap provider are faked at their ports.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test.
-
 const NOW = Date.parse("2026-12-08T12:00:00Z");
 const HOUR = 60 * 60_000;
 const RECEIVED = 100_000n;
 const COST = 1_000n;
-// F1 at 5%: 5,000 to the platform, 94,000 to the destination.
 const FEE_RATE = 5_000_000n;
 const FEE = 5_000n;
 const SENT = RECEIVED - FEE - COST;
@@ -98,7 +90,6 @@ function setUp() {
     later(ms: number) {
       now += ms;
     },
-    /** The adapter's next answers, instead of saving and sending. */
     answer(next: (request: PayoutRequest) => PayoutResult | undefined) {
       answer = next;
     },
@@ -120,9 +111,7 @@ type View = {
 type Flow = {
   name: string;
   destinationKind: string;
-  /** What the flow calls each point the routine reaches. */
   states: { unsaved: string; saved: string; paid: string; inSwap: string; delivered: string; refunded: string; failed: string };
-  /** An invoice whose deposit holds RECEIVED, due a new payout of this flow. */
   arrange(fields: { swap: boolean; review?: string }): Promise<{ invoiceId: string; address: string }>;
   slot(t: Harness, invoiceId: string, swap: boolean): Promise<PayoutSlot>;
   view(invoiceId: string): Promise<View>;
@@ -241,7 +230,6 @@ async function send(t: Harness, flow: Flow, invoiceId: string, swap: boolean, ta
 const direct: PayoutTarget = { kind: "address", destination: DESTINATION, received: RECEIVED };
 const intoUsdc: PayoutTarget = { kind: "swap", to: "usdceth", recipient: RECIPIENT, maxLossBps: 250, received: RECEIVED };
 
-/** A new swap payout, saved and then proven: the deposit reached the provider. */
 async function reachSwap(t: Harness, flow: Flow, review?: string) {
   const { invoiceId, address } = await flow.arrange({ swap: true, ...(review !== undefined && { review }) });
   await send(t, flow, invoiceId, true, intoUsdc);
@@ -376,7 +364,6 @@ for (const flow of [merchantPayout, refundRoute]) {
       const t = setUp();
       const { invoiceId } = await reachSwap(t, flow);
       t.swap.setStatus("swap-deposit-1", { status: "SUCCESS", deliveryTxids: ["0xd2"] });
-      // The fake quote's minimum is 6 × the amount in: 564,000.
       t.deliver("0xd2", 500_000n);
 
       await follow(t, flow, invoiceId);

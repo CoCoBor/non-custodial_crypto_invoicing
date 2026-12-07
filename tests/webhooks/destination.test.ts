@@ -3,9 +3,6 @@ import { describe, it } from "node:test";
 
 import { isAllowedWebhookDestination } from "../../src/webhooks/destination.js";
 
-// Webhooks are sent by our server to an address the merchant typed in: it
-// must never be our own network (SSRF).
-
 function resolvingTo(...addresses: string[]) {
   return async () => addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
 }

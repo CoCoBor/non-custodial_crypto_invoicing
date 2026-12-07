@@ -19,18 +19,11 @@ import { parseFeeRate, payerPaysAskedAmount, payoutSplit } from "../../../src/mo
 import { sealSecret } from "../../../src/security/secret-envelope.js";
 import { blockbookIndexShim, dockerUnavailable, startTron, type TronNode } from "./tre.js";
 
-// Spec seam 3 for Tron: the real USDT (TRC-20) adapter pays out from a
-// deposit on a throwaway TRE node (Docker). Never mainnet. The token is a
-// test TRC-20 with 6 decimals, deployed at a new address (TRE can't place
-// code at the real USDT address), and given to the adapter. Fees are burned
-// TRX at the node's own prices (energy 100 sun, bandwidth 10 sun per byte,
-// account creation 100,000 sun); every amount is read back from the node.
-
 const skipReason = await dockerUnavailable();
 if (skipReason !== undefined) console.warn(skipReason);
 
 const FIVE_PERCENT = parseFeeRate("0.05")!;
-const TRX_PRICE = "0.3"; // USDT per TRX
+const TRX_PRICE = "0.3";
 const ONE_USDT = 1_000_000n;
 
 function show(result: PayoutResult): string {
@@ -39,11 +32,6 @@ function show(result: PayoutResult): string {
 
 const newAddress = () => tronAddressFromEvm(Wallet.createRandom().address);
 
-/**
- * Passes every call through, and counts the broadcasts. `solidLag` hides transactions from the solidified view, as before they are 19 blocks deep.
- * `hideInfoReads` hides them from that many lookups only, and `solidHeadAheadMs` moves the solidified head's time forward: together, a
- * load-balanced provider whose node answering the lookup is behind the one answering the head.
- */
 function countingApi(inner: TronApi) {
   const sent: string[] = [];
   const state = { solidLag: false, hideInfoReads: 0, solidHeadAheadMs: 0 };
@@ -92,7 +80,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
 
   const tokens = (owner: string) => node.tokenBalance(contract, owner);
 
-  /** Fresh platform and gas wallets, so balances start known. */
   async function freshAdapter(options: { gasWalletKey?: boolean; platformHolds?: boolean; txLifetimeMs?: number; lostMarginMs?: number } = {}) {
     platform = newAddress();
     if (options.platformHolds) await node.payToken(contract, platform, 1n);
@@ -113,7 +100,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     });
   }
 
-  /** A deposit holding `amount`, and a request builder. */
   async function fundedDeposit(amount: bigint, fields: Partial<PayoutRequest> = {}) {
     const deposit = await adapter.newDeposit();
     await node.payToken(contract, deposit.address, amount);
@@ -137,7 +123,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     return { deposit, saved, request, destination: fixed.destination };
   }
 
-  /** Calls payout until it is paid (TRE solidifies each block at once). */
   async function payUntilPaid(request: () => PayoutRequest): Promise<PayoutResult & { status: "paid" }> {
     for (let round = 0; round < 40; round += 1) {
       const result = await adapter.payout(request());
@@ -148,10 +133,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     assert.fail("not paid after 40 rounds");
   }
 
-  /**
-   * The adapter's work after a proven payout (the gas sweep), from the
-   * payout's last checkpoint; each save is kept and handed to the next call.
-   */
   function afterPayoutOf(d: { deposit: { address: string; key: PayoutRequest["depositKey"] }; saved: PayoutCheckpoint[] }, saveState?: (next: string) => Promise<boolean>) {
     const states: string[] = [];
     const request = (): AfterPayoutRequest => ({
@@ -168,7 +149,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     return { states, request };
   }
 
-  /** Calls afterPayout until it is done. */
   async function sweepUntilDone(request: () => AfterPayoutRequest): Promise<AfterPayoutResult & { status: "done" }> {
     for (let round = 0; round < 40; round += 1) {
       const result = await adapter.afterPayout!(request());
@@ -179,17 +159,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     assert.fail("sweep not done after 40 rounds");
   }
 
-  /**
-   * What the payout must have planned, from what the chain shows it really
-   * used. The top-up covers each transfer's fee limit (its energy plus 10% at
-   * the energy price) plus its bandwidth at the byte price. The merchant is
-   * charged only the estimate (fix ticket F): the energy at its price, the
-   * bandwidth the deposit's free allowance does not cover, and the gas
-   * wallet's own cost (the activation for a new deposit, else its own
-   * bandwidth). TRE's energy estimate is exact and its free bandwidth (5,000
-   * bytes a day) covers both transfers, so the charge equals the real burn.
-   * What is left at the deposit goes back to the gas wallet afterwards (gas_sweep).
-   */
   async function expectedFromChain(
     paid: PayoutResult & { status: "paid" },
     received: bigint,
@@ -213,13 +182,10 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     const reimbursed = ceilDivide(charged * 3n, 10n);
     const fee = ceilDivide(received * feeRate, 10n ** 8n);
     const sweep = topUp === 0n ? 0n : deposit.trx + topUp - burned;
-    // What the code before fix ticket F charged: the whole top-up and the gas wallet's own cost.
     const oldCharge = topUp === 0n ? 0n : topUp + ownCost;
     return { topUp, burned, charged, oldCharge, reimbursed, sweep, fee, merchant: received - fee - reimbursed, platform: fee + reimbursed };
   }
 
-
-  // ---------- Payments ----------
 
   it("lists a USDT payment with its txid, amount, confirmations and block time, and not a fake token, TRX, or another address's transfer", async () => {
     await freshAdapter();
@@ -259,8 +225,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     assert.deepEqual(await blind.getPayments(newAddress()), []);
   });
 
-  // ---------- Payouts ----------
-
   it("pays at 5% to a new merchant address: the merchant charged the estimated burn only, paid once the USDT is solidified, the unused TRX swept back to the gas wallet afterwards", async (t) => {
     await freshAdapter();
     const received = 1_000n * ONE_USDT;
@@ -290,11 +254,9 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     assert.equal(await tokens(d.deposit.address), 0n);
     assert.equal(d.saved.at(-1)!.plan.networkCost, want.reimbursed);
     assert.equal(d.saved.at(-1)!.plan.platformFee, want.fee);
-    // The recorded gas_top_up is what really left the gas wallet: top-up plus the account creation it paid.
     const topUpCost = await node.costOf(paid.transfers[0]!.txid);
     assert.equal(paid.transfers[0]!.amount, want.topUp + topUpCost.fee);
     assert.equal(topUpCost.fee, (await node.chainParameter("getCreateAccountFee")) + (await node.chainParameter("getCreateNewAccountFeeInSystemContract")));
-    // Unused energy headroom (and bandwidth the node gave for free) goes back to the gas wallet.
     assert.equal((await node.costOf(swept.transfers[0]!.txid)).fee, 0n, "the sweep's bandwidth was free");
     assert.equal(await node.trxBalance(d.deposit.address), 0n);
     assert.equal(gasBefore - (await node.trxBalance(gasWallet.address)), paid.transfers[0]!.amount - want.sweep);
@@ -382,7 +344,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     assert.equal(await node.trxBalance(d.deposit.address), 0n);
   });
 
-  /** A refund route from the same deposit: its own checkpoints, minimumAmount 1. */
   async function fundedDepositRoute(d: Awaited<ReturnType<typeof fundedDeposit>>, refund: string) {
     const saved: PayoutCheckpoint[] = [];
     const fixed: PayoutRequest = {
@@ -413,18 +374,15 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     const again = (): PayoutRequest => ({ ...d.request(undefined), checkpoint: saved.at(-1) });
     const gasBefore = await node.trxBalance(gasWallet.address);
 
-    // Checkpoint 1: the top-up is signed, nothing sent.
     await assert.rejects(adapter.payout(d.request(undefined)), /process killed/);
     assert.equal(saved.length, 1);
     assert.equal(counting.sent.length, sentBefore, "nothing was broadcast before the first crash");
     assert.equal(await node.trxBalance(gasWallet.address), gasBefore);
 
-    // The re-run sends the saved top-up.
     assert.equal((await adapter.payout(again())).status, "pending");
     assert.equal(counting.sent.length - sentBefore, 1);
     await node.landed(saved[0]!.plan.transfers[0]!.txid);
 
-    // Checkpoint 2 (top-up landed): crash before the transfers go out.
     await assert.rejects(adapter.payout(again()), /process killed/);
     assert.equal(saved.length, 2);
     assert.equal(counting.sent.length - sentBefore, 1, "nothing was broadcast before the second crash");
@@ -440,7 +398,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     assert.equal(new Set(counting.sent.slice(sentBefore)).size, 3, "top-up, merchant and platform transfers: three distinct transactions");
     assert.equal(saved.length, 2);
 
-    // A crash between paid and the sweep: the sweep starts from the payout's last checkpoint, on a later call.
     const after = afterPayoutOf({ deposit: d.deposit, saved });
     const swept = await sweepUntilDone(after.request);
     assert.equal(after.states.length, 1, "the sweep was saved before it was sent");
@@ -493,7 +450,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     const sentBefore = counting.sent.length;
     const after = afterPayoutOf({ deposit: d.deposit, saved: [{ ...d.saved.at(-1)!, state: states[0]! }] });
 
-    // Never sent, and the solidified head is past its 2-minute life and the margin.
     counting.state.solidLag = true;
     counting.state.solidHeadAheadMs = 2 * 60_000 + 60_000 + 5_000;
     let result: AfterPayoutResult;
@@ -607,7 +563,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
         counting.state.hideInfoReads = 0;
         counting.state.solidHeadAheadMs = 0;
       }
-      // Proven: paid with the saved transfers, none rebuilt.
       assert.equal(result.status, "paid", show(result));
       assert.equal(d.saved.length, 2);
       const paid = result as PayoutResult & { status: "paid" };
@@ -647,7 +602,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     await new Promise((resolve) => setTimeout(resolve, 2_600));
     await node.tick();
 
-    // The re-run sees it expired: it saves a rebuilt top-up first (and "crashes" before sending it).
     await assert.rejects(adapter.payout(again()), /process killed/);
     assert.equal(saved.length, 2);
     const rebuiltTopUp = saved[1]!.plan.transfers[0]!.txid;
@@ -657,7 +611,6 @@ describe("USDT on Tron (usdttrx) on a TRE node", { skip: skipReason }, () => {
     assert.equal((await adapter.payout(again())).status, "pending");
     await node.landed(rebuiltTopUp);
 
-    // Transfers: signed and saved, then a crash before they are sent; they expire too.
     crash = true;
     await assert.rejects(adapter.payout(again()), /process killed/);
     const expiredMerchant = saved.at(-1)!.plan.transfers[1]!.txid;

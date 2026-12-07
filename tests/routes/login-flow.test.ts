@@ -8,10 +8,6 @@ import { generateRecoveryCredential } from "../../src/security/recovery-credenti
 import { postJson, registerMerchant, startTestApp } from "../helpers/http-app.js";
 import { signChallenge } from "../helpers/recovery-signer.js";
 
-// The login flow: first login with the 12 words, TOTP set up before anything
-// else, later logins with account number + TOTP.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 let baseUrl: string;
 let db: Db;
 let stop: () => Promise<void>;
@@ -55,7 +51,6 @@ async function get(path: string, cookie: string) {
   return await fetch(`${baseUrl}${path}`, { headers: { cookie } });
 }
 
-/** First login, then TOTP set up: returns the full session and the TOTP secret. */
 async function setUpMerchant() {
   const merchant = await newMerchant();
   const first = await recoveryLogin(merchant.accountNumber, merchant.recoveryPhrase);
@@ -201,7 +196,6 @@ describe("later logins", () => {
     assert.equal(login.body.data.requiredTwoFactor, true);
     assert.equal((await get("/auth/session", pending)).status, 401);
 
-    // The next 30-second step: the code used to enable TOTP can't be replayed.
     const code = generateTotpCode(secret, new Date(Date.now() + 30_000));
     const verify = await postJson(`${baseUrl}/auth/2fa/verify`, { code }, { cookie: pending });
 

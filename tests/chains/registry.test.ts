@@ -5,9 +5,6 @@ import { ASSET_IDS, checkPayoutAddress } from "../../src/assets/payout-address.j
 import { chainAdapters, depositAssets } from "../../src/chains/registry.js";
 import cryptos from "../../src/storage/cryptos.json" with { type: "json" };
 
-// Rules every adapter in the registry must keep. A new chain fails here
-// until its registry line, asset facts and address rule agree.
-
 describe("the chain registry", () => {
   for (const asset of depositAssets()) {
     const adapter = chainAdapters[asset]!;

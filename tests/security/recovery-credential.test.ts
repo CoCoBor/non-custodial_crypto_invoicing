@@ -13,8 +13,6 @@ import {
 
 ed.hashes.sha512 = sha512;
 
-// The test plays the role of the client: only the client ever holds the
-// mnemonic, so only the client can sign. The server only ever verifies.
 function signAsClient(mnemonic: string, challenge: Buffer): Buffer {
   const privateKey = mnemonicToSeedSync(mnemonic).slice(0, 32);
 
@@ -23,8 +21,7 @@ function signAsClient(mnemonic: string, challenge: Buffer): Buffer {
 
 describe("generateRecoveryCredential", () => {
   it("produces a 12 word mnemonic", () => {
-    // 128 bits of entropy. Short enough that a merchant will actually write it
-    // down, which is the failure mode that loses accounts.
+    // DECISION: 12 words (128 bits): short enough that a merchant really writes them down.
     assert.equal(generateRecoveryCredential().mnemonic.split(" ").length, 12);
   });
 
@@ -68,8 +65,6 @@ describe("derivePublicKeyFromMnemonic", () => {
     );
   });
 
-  // Accounts created before the switch to 128 bits still hold a 24 word
-  // phrase, and their public key has to keep deriving the same way.
   it("still derives from a valid 24 word mnemonic", () => {
     const legacy = `${new Array(23).fill("abandon").join(" ")} art`;
 

@@ -17,15 +17,7 @@ import { mnemonicNew, mnemonicToPrivateKey } from "@ton/crypto";
 import { WalletContractV5R1 } from "@ton/ton";
 import litecore from "bitcore-lib-ltc";
 
-// TON payout rules that must never silently change. Runs in @ton/sandbox: the
-// real TVM with the real W5 wallet code. No database, no network.
-//
-// Run this file on its own:
-//   node --import tsx --test tests/transactions/ton-payout.test.ts
-// (not `npm test`: the old suite deletes data in the database from .env).
-
-// Fake config, set before the app's modules load. DOTENV_CONFIG_PATH=/dev/null
-// stops dotenv from reading the real .env.
+// WHY: fake config before the app's modules load; DOTENV_CONFIG_PATH=/dev/null keeps the real .env unread.
 Object.assign(process.env, {
   DOTENV_CONFIG_PATH: "/dev/null",
   NODE_ENV: "test",
@@ -48,13 +40,10 @@ const { signTonPayout, findPayoutBySeqno, paidExactly } = await import(
 const { generateTonAddress } = await import("../../src/crypto/ton.js");
 const { openSecret } = await import("../../src/security/secret-envelope.js");
 
-// ---------- emulator helpers ----------
-
 const chain = await Blockchain.create();
 chain.now = Math.floor(Date.now() / 1000);
 const payer = await chain.treasury("payer");
 
-/** A W5 wallet from a fresh 24-word key, like a deposit address. */
 async function newWallet() {
   const keyPair = await mnemonicToPrivateKey(await mnemonicNew(24));
   const contract = WalletContractV5R1.create({
@@ -64,7 +53,6 @@ async function newWallet() {
   return { contract, secretKey: keyPair.secretKey, address: contract.address };
 }
 
-/** A W5 wallet that is already deployed (has code), like a merchant's. */
 async function deployedWallet() {
   const wallet = await newWallet();
   await payer.send({ to: wallet.address, value: toNano("1"), bounce: false });
@@ -86,7 +74,6 @@ function accountOf(tx: Transaction) {
   return new Address(0, Buffer.from(tx.address.toString(16).padStart(64, "0"), "hex"));
 }
 
-/** The transactions of `address` among `txs`. */
 function txsAt(txs: Transaction[], address: Address) {
   return txs.filter((tx) => accountOf(tx).equals(address));
 }
@@ -95,10 +82,6 @@ function toBoc(tx: Transaction) {
   return beginCell().store(storeTransaction(tx)).endCell().toBoc().toString("base64");
 }
 
-/**
- * Funds a new deposit wallet with `funded`, then signs and runs its first
- * payout (it deploys the wallet), exactly as the payout code builds it.
- */
 async function runFirstPayout(input: {
   funded: bigint;
   receiver: Address;
@@ -125,8 +108,6 @@ async function runFirstPayout(input: {
 }
 
 const platform = await deployedWallet();
-
-// ---------- tests ----------
 
 describe("every payout message is non-bounceable", () => {
   for (const kind of ["already deployed", "brand new"] as const) {
@@ -158,7 +139,6 @@ describe("every payout message is non-bounceable", () => {
 
 describe("paying a contract that always fails still delivers the money", () => {
   it("credits the exact amount and sends nothing back", async () => {
-    // Code: THROW 36. Every message to it fails in the compute phase.
     const failing = {
       code: beginCell().storeUint(0xf224, 16).endCell(),
       data: new Cell(),
@@ -185,7 +165,6 @@ describe("paying a contract that always fails still delivers the money", () => {
     assert.equal(d.creditPhase?.credit.coins, amount, "credited exactly the amount");
     assert.equal(received.outMessagesCount, 0, "sent nothing back");
 
-    // Nothing came back to the deposit after its payout transaction.
     assert.equal(txsAt(txs, deposit.address).length, 1);
     assert.equal(await balanceOf(deposit.address), 0n);
     assert.ok((await balanceOf(failingAddress)) > before + amount - toNano("0.01"));
@@ -199,8 +178,6 @@ describe("success is decided from the messages sent, not the status", () => {
     const receiver = await deployedWallet();
     const platformBefore = await balanceOf(platform.address);
 
-    // Asks for 5 TON from a wallet holding 1: with +2 (ignore errors) the
-    // receiver message is skipped and the transaction still "succeeds".
     const { payoutTx, landed } = await runFirstPayout({
       funded: toNano("1"),
       receiver: receiver.address,
@@ -214,7 +191,6 @@ describe("success is decided from the messages sent, not the status", () => {
     assert.equal(landed.failed, undefined, "the status checks see nothing wrong");
     assert.equal(paidExactly(landed.sent, receiver.address, toNano("5")), false);
 
-    // Where the money is: message 2 (mode 128) took everything to the platform.
     assert.equal(landed.sent.length, 1);
     assert.ok(landed.sent[0]!.to.equals(platform.address));
     assert.ok((await balanceOf(platform.address)) > platformBefore + toNano("0.99"));
@@ -233,9 +209,7 @@ describe("success is decided from the messages sent, not the status", () => {
 });
 
 describe("mainnet deposit addresses never change", () => {
-  // Recorded on 2026-11-15 from the code before the testnet switch. If this
-  // fails, new deposit addresses would no longer match the keys in the
-  // database for the same formula: do not "fix" the expected value.
+  // DECISION: recorded 2026-11-15; if this fails, new deposits no longer match stored keys. Never change the expected value.
   it("a fixed public key gives the recorded address", () => {
     const wallet = WalletContractV5R1.create({
       workchain: 0,

@@ -4,10 +4,6 @@ import { describe, it } from "node:test";
 import type { BlockbookApi } from "../../src/chains/blockbook.js";
 import { getEvmPayments } from "../../src/chains/evm-payments.js";
 
-// The EVM payment listing, parsed from Blockbook replies in the shapes of
-// Blockbook's openapi.yaml (example EthereumTransaction). Not a recorded
-// NOWNodes reply: none is available.
-
 const DEPOSIT = "0x3B685307C8611AFb2A9E83EBc8743dc20480716E";
 const USDT = "0xdAC17F958D2ee523a2206206994597C13D831ec7";
 const OTHER_TOKEN = "0x4E15361FD6b4BB609Fa63C81A2be19d873717870";

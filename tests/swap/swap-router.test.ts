@@ -5,10 +5,6 @@ import type { AssetId } from "../../src/assets/payout-address.js";
 import { createSwapRouter } from "../../src/swap/router.js";
 import type { QuoteAnswer, SwapPort, SwapProvider, SwapRef, SwapRequest } from "../../src/swap/swap-port.js";
 
-// The swap port the app and the watcher use: it hands each call to the
-// provider that serves it. Quotes go to the provider whose supports(from, to)
-// is true; status and start go to the provider stored with the swap.
-
 type Calls = { supports: string[]; quotes: SwapRequest[]; statuses: SwapRef[]; starts: (SwapRef & { txid: string })[] };
 
 function provider(name: SwapProvider, serves: (from: AssetId, to: AssetId) => boolean) {

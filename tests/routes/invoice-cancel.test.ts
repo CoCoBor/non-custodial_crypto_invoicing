@@ -8,14 +8,8 @@ import type { ChainAdapter, ChainPayment } from "../../src/chains/adapter.js";
 import { computeBlindIndex } from "../../src/security/blind-index.js";
 import { logIn, postJson, registerMerchant, startTestApp } from "../helpers/http-app.js";
 
-// Cancelling an invoice, by the merchant (dashboard, session) or the payer
-// (public page). "No payment seen" is asked of the chain at cancel time, so a
-// payment the watcher has not recorded yet still blocks the cancel.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 const WEEK = 7 * 24 * 60 * 60_000;
 
-/** What the fake chain shows per deposit address. */
 const chain = new Map<string, ChainPayment[] | "lookup fails">();
 const lookedUp: string[] = [];
 
@@ -60,7 +54,6 @@ async function loggedInMerchant() {
   return { userId: merchant.userId, cookie };
 }
 
-/** A waiting BTC invoice of `userId`, nothing recorded as paid. */
 async function waitingInvoice(userId: string, fields: Record<string, unknown> = {}) {
   const invoiceId = randomUUID();
   const address = `deposit-${invoiceId}`;
@@ -204,7 +197,6 @@ describe("the merchant cancelling from the dashboard", () => {
 });
 
 describe("the payer cancelling, checked against the chain", () => {
-  /** The payer needs no account: any merchant's invoice. */
   async function payersInvoice() {
     const userId = randomUUID();
     userIds.push(userId);

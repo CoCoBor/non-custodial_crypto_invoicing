@@ -2,11 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import litecore from "bitcore-lib-ltc";
 
-/**
- * Config that passes every check in src/config/env.ts without touching real
- * services or the real .env. DOTENV_CONFIG_PATH=/dev/null stops dotenv from
- * reading .env even if a test forgets the test guard.
- */
+// WHY: DOTENV_CONFIG_PATH=/dev/null stops dotenv reading the real .env even if a test forgets the guard.
 export function fakeAppEnv(
   overrides: Record<string, string> = {},
 ): Record<string, string> {

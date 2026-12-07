@@ -6,10 +6,6 @@ import { EVM_CHAINS } from "../../../src/chains/evm.js";
 import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
 import { estimateEvmNativeNetworkCost, estimateEvmTokenNetworkCost, PAYER_PAYS_TOKEN_TRANSFER_GAS } from "../../../src/transactions/evm.js";
 
-// The price per gas a payout pays, from a fake JSON-RPC port (fix ticket F):
-// the latest base fee with room for two blocks of its largest rise, plus the
-// node's suggested tip, not 125% of everything. All bigint.
-
 const GWEI = 1_000_000_000n;
 const hex = (n: bigint) => "0x" + n.toString(16);
 
@@ -24,7 +20,6 @@ function fakeRpc(input: { gasPrice: bigint; block: { baseFeePerGas?: string } | 
 }
 
 const nativeCost = (rpc: EvmRpc, chain: "eth" | "bsc" = "eth") => estimateEvmNativeNetworkCost({ chain: EVM_CHAINS[chain], rpc });
-/** The price per gas a payout would pay: a native estimate is two 21,000-gas transfers. */
 const priceOf = async (rpc: EvmRpc, chain: "eth" | "bsc" = "eth") => {
   const cost = await nativeCost(rpc, chain);
   return cost === undefined ? undefined : cost / 42_000n;
@@ -32,7 +27,6 @@ const priceOf = async (rpc: EvmRpc, chain: "eth" | "bsc" = "eth") => {
 
 describe("EVM gas price", () => {
   it("pays the base fee raised for two blocks, plus the suggested tip unraised", async () => {
-    // Base 10 gwei, suggestion 12 gwei: a 2 gwei tip. 10 × 81/64 = 12.65625 gwei.
     assert.equal(await priceOf(fakeRpc({ gasPrice: 12n * GWEI, block: { baseFeePerGas: hex(10n * GWEI) } })), 12_656_250_000n + 2n * GWEI);
   });
 
@@ -69,7 +63,6 @@ describe("EVM gas price", () => {
 
     const estimate = await estimateEvmTokenNetworkCost({ chain: EVM_CHAINS.eth, rpc, token, getPrice: async (asset) => prices[asset] });
 
-    // 151,000 gas at 1 gwei = 0.000151 ETH = 0.453 USD = 453,000 units.
     assert.equal(PAYER_PAYS_TOKEN_TRANSFER_GAS * 2n + 21_000n, 151_000n);
     assert.equal(estimate, 453_000n);
   });

@@ -7,13 +7,6 @@ import { delimiter, isAbsolute, join } from "node:path";
 
 import { createMoneroRpc, type MoneroRpc } from "../../../src/chains/monero-rpc.js";
 
-// A throwaway Monero regtest chain for the XMR adapter tests: monerod
-// --regtest --offline at difficulty 1 (generateblocks mines instantly), and
-// one monero-wallet-rpc per wallet. Never mainnet: the chain starts at
-// genesis on this machine. monero-wallet-rpc has no --regtest, so its
-// addresses use mainnet prefixes (4…, 8…), which the backend's address
-// check accepts.
-
 const INSTALL_HINT =
   "monerod / monero-wallet-rpc were not found, so the XMR regtest tests are skipped. " +
   "Download monero-mac-armv8-v0.18.5.4.tar.bz2 (or your platform's) from https://www.getmonero.org/downloads/, " +
@@ -22,7 +15,6 @@ const INSTALL_HINT =
 
 const BINARIES = ["monerod", "monero-wallet-rpc"] as const;
 
-/** The folder holding monerod and monero-wallet-rpc: MONERO_BIN_DIR (absolute), else PATH. */
 export function findMoneroBinDir(): string | undefined {
   const has = (dir: string) => BINARIES.every((name) => existsSync(join(dir, name)));
   const configured = process.env.MONERO_BIN_DIR?.trim();
@@ -58,19 +50,14 @@ export type WalletName = "platform" | "miner" | "merchant" | "fee" | "refund";
 export type MoneroRegtest = {
   daemon: MoneroRpc;
   wallets: Record<WalletName, MoneroRpc>;
-  /** Each wallet's primary address. */
   addresses: Record<WalletName, string>;
-  /** The platform wallet's JSON-RPC URL (it needs PLATFORM_LOGIN). */
   platformUrl: string;
-  /** Mines blocks to the miner, then refreshes every wallet. */
   mine: (blocks: number) => Promise<void>;
-  /** The miner pays `amount` piconero to each address in one transaction; returns its txid. */
   pay: (destinations: { address: string; amount: bigint }[]) => Promise<string>;
   refresh: () => Promise<void>;
   stop: () => Promise<void>;
 };
 
-/** Calls a wallet or daemon method and returns its result, or throws. */
 export async function must<T = Record<string, unknown>>(rpc: MoneroRpc, method: string, params: Record<string, unknown> = {}): Promise<T> {
   const answer = await rpc.call(method, params);
   if (answer === undefined) throw new Error(`${method}: no reply`);
@@ -79,7 +66,7 @@ export async function must<T = Record<string, unknown>>(rpc: MoneroRpc, method: 
 }
 
 export async function startMoneroRegtest(binDir: string): Promise<MoneroRegtest> {
-  // monerod's and the wallets' paths stay short and contain no spaces.
+  // WHY: monerod's and the wallets' paths must stay short and contain no spaces.
   const base = tmpdir().length > 40 ? "/tmp" : tmpdir();
   const dir = await mkdtemp(join(base, "mxmr-"));
   const processes: ChildProcess[] = [];
@@ -114,9 +101,7 @@ export async function startMoneroRegtest(binDir: string): Promise<MoneroRegtest>
       const port = await freePort();
       run("monero-wallet-rpc", [
         "--daemon-address", `127.0.0.1:${rpcPort}`, "--trusted-daemon",
-        // The wallet build is the same release as monerod, but regtest
-        // starts at the newest hard fork from block 1, which the wallet
-        // otherwise refuses.
+        // WHY: regtest starts at the newest hard fork from block 1, which the wallet otherwise refuses.
         "--allow-mismatched-daemon-version", "--non-interactive",
         "--rpc-bind-ip", "127.0.0.1", "--rpc-bind-port", String(port),
         "--wallet-dir", join(dir, `wallet-${name}`), "--log-file", join(dir, `wallet-${name}.log`),

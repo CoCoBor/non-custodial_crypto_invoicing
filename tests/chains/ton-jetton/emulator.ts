@@ -17,11 +17,6 @@ import { WalletContractV5R1 } from "@ton/ton";
 import minterBuild from "./JettonMinter.compiled.json" with { type: "json" };
 import walletBuild from "./JettonWallet.compiled.json" with { type: "json" };
 
-// @ton/sandbox behind the toncenter v2 calls the TON adapters make, plus
-// TON's stablecoin jetton (github.com/ton-blockchain/stablecoin-contract,
-// commit 5a3b500, MIT: see LICENSE-stablecoin-contract), the design USDT on
-// TON uses. No network, no real money.
-
 type TonApi = (method: string, request: { query?: Record<string, string>; body?: unknown }) => Promise<unknown>;
 
 const OP = {
@@ -69,7 +64,6 @@ export async function createTonEmulator() {
   const chain = await Blockchain.create();
   chain.now = Math.floor(Date.now() / 1000);
   const history: Transaction[] = [];
-  /** Switches a test can flip to make the API misbehave. */
   const options = { sendFails: false, listingLimit: Infinity };
 
   const record = (result: { transactions: Transaction[] }) => {
@@ -83,7 +77,7 @@ export async function createTonEmulator() {
         record(await chain.sendMessage(Cell.fromBase64((request.body as { boc: string }).boc)));
         return {};
       } catch {
-        return undefined; // the wallet refused it, e.g. a used seqno or no balance to pay for it
+        return undefined;
       }
     }
 
@@ -159,7 +153,6 @@ export async function createTonEmulator() {
     return { words, contract, secretKey: keyPair.secretKey, address: contract.address };
   }
 
-  /** A W5 wallet that has sent once, so it is deployed, like a merchant's. */
   async function deployedWallet(funder: SandboxContract<TreasuryContract>) {
     const wallet = await newWallet();
     record(await funder.send({ to: wallet.address, value: toNano("1"), bounce: false }));
@@ -175,11 +168,6 @@ export async function createTonEmulator() {
     return wallet;
   }
 
-  /**
-   * A stablecoin jetton minter with `admin` as its admin, placed at `at`
-   * when given (e.g. the real USDT master's address), else at its own
-   * address. The wallet code is a library cell, as on mainnet USDT.
-   */
   async function deployJetton(admin: SandboxContract<TreasuryContract>, at?: Address) {
     const libs = Dictionary.empty(Dictionary.Keys.Buffer(32), Dictionary.Values.Cell());
     const existing = chain.libs;
@@ -199,7 +187,6 @@ export async function createTonEmulator() {
       .storeRef(walletCodeRef)
       .storeRef(beginCell().storeStringTail(`test-jetton-${Math.random()}`).endCell())
       .endCell();
-    // The minter keeps 1 TON on every mint (raw_reserve), so it needs more than that.
     const balance = toNano("2");
     const master = at ?? contractAddress(0, { code: MINTER_CODE, data });
     await chain.setShardAccount(master, createShardAccount({ address: master, code: MINTER_CODE, data, balance }));
@@ -238,7 +225,6 @@ export async function createTonEmulator() {
       record(await admin.send({ to: master, value: toNano("0.2"), bounce: true, body }));
     }
 
-    /** `from` sends jettons from its jetton wallet, as a payer's wallet app does. */
     async function transfer(
       from: SandboxContract<TreasuryContract>,
       to: Address,
@@ -265,7 +251,6 @@ export async function createTonEmulator() {
       );
     }
 
-    /** The admin locks a jetton wallet: 1 = can't send, 2 = can't receive. */
     async function setStatus(owner: Address, status: number) {
       const setStatusBody = beginCell().storeUint(OP.setStatus, 32).storeUint(0, 64).storeUint(status, 4).endCell();
       const callTo = beginCell()

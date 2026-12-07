@@ -10,10 +10,6 @@ import { WATCH_AFTER_CLOSE_MS } from "../../src/invoice/watch-window.js";
 import { sealSecret } from "../../src/security/secret-envelope.js";
 import { runWebhookPass } from "../../src/webhooks/webhook-pass.js";
 
-// The one module that changes an invoice's status: what each change writes,
-// what it refuses, and that the webhook pass announces each change once.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test
-
 const NOW = Date.parse("2026-12-08T12:00:00Z");
 const EARLIER = NOW - 60_000;
 

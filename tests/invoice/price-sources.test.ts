@@ -4,12 +4,7 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { getPrice, getTicker, getTrxPrice } from "../../src/invoice/price.function.js";
 
-// The multi-exchange USD prices, answered from one recorded snapshot of every
-// weighted market in src/storage/markets.json (tests/fixtures/prices, all
-// recorded within 2.1 s on 2026-11-20 with one public GET each, XT and
-// Bitfinex included: they count for every coin since that day). No network.
-// XMR's own tests (HTX, the 4-source rule for XMR) use the snapshot in
-// tests/invoice/xmr-price.test.ts.
+// DECISION: XT and Bitfinex count in the weighting for every coin (owner, 2026-11-20).
 
 type Recording = { url: string; status: number; file?: string; coin: string; currency: string; exchange: string };
 const snapshot = JSON.parse(
@@ -32,7 +27,6 @@ function recordedReplies() {
   return map;
 }
 
-/** Makes every market whose URL matches answer 503, as exchanges that are down. */
 function down(...patterns: RegExp[]) {
   for (const pattern of patterns) {
     const urls = [...replies.keys()].filter((u) => pattern.test(u));
@@ -41,7 +35,6 @@ function down(...patterns: RegExp[]) {
   }
 }
 
-/** Makes every recorded market of one pair answer 503, except on the exchanges named. */
 function downAllBut(coin: string, currency: string, ...answering: string[]) {
   const urls = snapshot.recordings
     .filter((r) => r.coin === coin && r.currency === currency && !answering.includes(r.exchange))
@@ -50,7 +43,6 @@ function downAllBut(coin: string, currency: string, ...answering: string[]) {
   for (const url of urls) replies.set(url, { status: 503, body: "" });
 }
 
-/** Replaces bid and ask in a Kraken or Gemini reply. */
 function quote(urlPart: string, bid: string, ask: string) {
   const url = [...replies.keys()].find((u) => u.includes(urlPart))!;
   const reply = JSON.parse(replies.get(url)!.body);
@@ -90,12 +82,10 @@ function scaled(text: string): bigint {
   const [whole, fraction = ""] = text.split(".");
   return BigInt(whole + fraction.padEnd(10, "0"));
 }
-/** a × b at 10 decimals, rounded half up, as the price code does. */
 function product(a: string, b: string): bigint {
   const raw = scaled(a) * scaled(b);
   return raw / SCALE + ((raw % SCALE) * 2n >= SCALE ? 1n : 0n);
 }
-/** The volume-weighted bid/ask midpoint of these exchanges' tickers, at 10 decimals, rounded half up. */
 async function weightedMidpoint(coin: string, currency: "usd" | "usdt", exchanges: string[]): Promise<bigint> {
   let weighted = 0n;
   let volume = 0n;

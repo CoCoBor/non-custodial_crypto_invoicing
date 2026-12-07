@@ -12,7 +12,6 @@ import {
 } from "../../src/infrastructure/database/mongodb.js";
 import { signChallenge } from "./recovery-signer.js";
 
-/** The app on a random local port, against the test database. */
 export async function startTestApp(deps?: Partial<AppDeps>): Promise<{
   baseUrl: string;
   db: Db;
@@ -53,7 +52,6 @@ export async function postJson(
   };
 }
 
-/** A new merchant: what registration returned. */
 export async function registerMerchant(baseUrl: string) {
   const response = await postJson(`${baseUrl}/auth/register`);
   if (response.status !== 201) throw new Error(`register failed: ${response.status}`);
@@ -65,10 +63,6 @@ export async function registerMerchant(baseUrl: string) {
   };
 }
 
-/**
- * A merchant's first login, done the only way it now works: sign a challenge
- * with the 12 words, set up TOTP with one code, get the full session.
- */
 export async function logIn(
   baseUrl: string,
   merchant: { accountNumber: string; recoveryPhrase: string },

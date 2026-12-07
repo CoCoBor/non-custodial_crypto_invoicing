@@ -7,15 +7,7 @@ import cryptos from "../../src/storage/cryptos.json" with { type: "json" };
 import { createExolixSwap, exolixCode } from "../../src/swap/exolix.js";
 import type { SwapRequest, SwapStatusName } from "../../src/swap/swap-port.js";
 
-// The Exolix adapter (API v2, float rate), tested by parsing replies (no
-// network). Recorded 2026-11-18 with no API key and no funds:
-// networks-<COIN>.json (GET /currencies/<COIN>/networks) and rate-*.json
-// (GET /rate, float). Built from the examples in the API documentation
-// (https://exolix.com/developers), since creating a transaction opens a real
-// exchange: create-built-*.json, transaction-built-*.json, and
-// transaction-docs-example.json (the documentation's own example, verbatim).
-// Fixtures are served as their raw text: Exolix writes amounts as JSON
-// numbers, and a test must not round them through a float either.
+// WHY: fixtures are served as raw text: Exolix amounts are JSON numbers and must not pass through a float.
 
 const raw = (name: string): string => readFileSync(new URL(`../fixtures/exolix/${name}`, import.meta.url), "utf8");
 const fixture = (name: string): unknown => JSON.parse(raw(name));
@@ -27,7 +19,6 @@ const TRON_MERCHANT = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8";
 const BTC_INVOICE = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
 const BTC_EXOLIX = "bc1q9d4ywgfnd8h43da5tpcxcn6ajv590cg6d3tg6axemvljvt2k76zs50tv4q";
 
-// 1.5 XMR into USDT on Tron, as in rate-xmr-usdttrx-float.json.
 const XMR_TO_USDT: SwapRequest = {
   from: "xmr",
   to: "usdttrx",
@@ -37,7 +28,6 @@ const XMR_TO_USDT: SwapRequest = {
   maxLossBps: 50,
 };
 
-// 94,000 sat into XMR, as in rate-btc-xmr-float.json.
 const BTC_TO_XMR: SwapRequest = {
   from: "btc",
   to: "xmr",
@@ -47,14 +37,11 @@ const BTC_TO_XMR: SwapRequest = {
   maxLossBps: 50,
 };
 
-// Our own USD prices. At these, 1.5 XMR is worth 753 USDT; Exolix's rate gives
-// 752.1745 (11 bps less).
 const PRICES: Partial<Record<AssetId, string>> = { xmr: "502", usdttrx: "1", btc: "63000", eth: "1800" };
 
 type Reply = { status: number; text: string };
 type Call = { url: string; method: string; headers: Record<string, string>; body: string | undefined };
 
-/** Answers Exolix's three endpoints from fixtures; `undefined` throws like a network failure. */
 function fakeExolix(replies: { rate?: Reply; create?: Reply; transaction?: Reply }) {
   const calls: Call[] = [];
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -84,7 +71,6 @@ function adapter(
   return { swap, calls: fake.calls };
 }
 
-/** A reply fixture with some fields changed (only for fields whose numbers survive JSON.parse). */
 function changed(name: string, fields: Record<string, unknown>, status = 200): Reply {
   return { status, text: JSON.stringify({ ...(fixture(name) as object), ...fields }) };
 }
@@ -202,7 +188,6 @@ describe("an Exolix quote (float rate)", () => {
     assert.equal(answer.quote.depositAddress, XMR_EXOLIX);
     assert.equal(answer.quote.amountIn, 1_500_000_000_000n);
     assert.equal(answer.quote.amountOut, 752_174_500n, "752.1745 USDT, exactly");
-    // 753 USDT at our own prices, less the merchant's 50 bps.
     assert.equal(answer.quote.minAmountOut, 749_235_000n);
     assert.equal(answer.quote.deadline, undefined, "Exolix names no deadline");
     const record = answer.quote.record as { quoteRequest: { refundTo: string }; rate: unknown; transaction: { id: string; amountTo: string } };
@@ -226,7 +211,6 @@ describe("an Exolix quote (float rate)", () => {
   });
 
   it("accepts Exolix's echo of the amount rounded through a float, but not another amount", async () => {
-    // Exolix answered 0.12345678901234568 for 0.123456789012345678 ETH.
     const echo = await adapter({
       rate: ok("rate-eth-xmr-float.json"),
       create: {
@@ -272,7 +256,6 @@ describe("an Exolix quote (float rate)", () => {
   });
 
   it("sends nothing when the rate loses more than the merchant's max loss against our own price", async () => {
-    // At 510 USD per XMR, 1.5 XMR is worth 765 USDT: 752.1745 is 168 bps less.
     const { swap, calls } = adapter(xmrToUsdt(), { prices: { ...PRICES, xmr: "510" } });
 
     const answer = await swap.quote(XMR_TO_USDT);

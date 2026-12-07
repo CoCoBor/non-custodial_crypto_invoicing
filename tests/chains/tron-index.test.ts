@@ -3,9 +3,6 @@ import { describe, it } from "node:test";
 
 import { createTronApi, createTronBlockbookIndex, createTronGridIndex } from "../../src/chains/tron-api.js";
 
-// The Tron payment index clients, on stubbed replies. The index only names
-// transactions; amounts come from the full node (tests/chains/tron/).
-
 const DEPOSIT = "TVzYu8aczxtWAF2JmcEZEUapsYqtUWDU1p";
 const USDT = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
 const tx = (n: number) => n.toString(16).padStart(64, "0");

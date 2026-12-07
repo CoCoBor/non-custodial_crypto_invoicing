@@ -11,17 +11,11 @@ import { parseFeeRate, payoutSplit } from "../../../src/money/payout-split.js";
 import { sealSecret } from "../../../src/security/secret-envelope.js";
 import cryptos from "../../../src/storage/cryptos.json" with { type: "json" };
 
-// The adapter seam with a fake JSON-RPC node: what the adapter decides when a
-// saved transaction's receipt is not readable yet but its sender's nonce has
-// already moved (fix ticket D). A load-balanced provider, or anvil under load,
-// can answer the nonce from a newer state than the receipt.
-
 const LOST_AFTER = EVM_CHAINS.eth.lostAfterBlocks;
 const USDT = cryptos.usdteth.contract_address;
 
 type Mined = { block: bigint; receiptVisible: boolean; txVisible: boolean; receiptLagReads: number };
 
-/** A fake node: a mempool, a chain head, and per-transaction visibility switches. */
 function fakeNode() {
   let head = 100n;
   const nonceUsedAt = new Map<string, Map<number, bigint>>();
@@ -80,7 +74,7 @@ function fakeNode() {
           const tx = Transaction.from(String(params[0]));
           const txid = tx.hash!.toLowerCase();
           sent.push(txid);
-          if (BigInt(tx.nonce) < countAt(tx.from!, head)) return undefined; // nonce too low
+          if (BigInt(tx.nonce) < countAt(tx.from!, head)) return undefined;
           known.set(txid, { from: tx.from!, nonce: tx.nonce, to: tx.to!, value: tx.value, data: tx.data });
           if (!mined.has(txid)) pool.set(txid, { from: tx.from!, nonce: tx.nonce });
           return txid;
@@ -107,7 +101,6 @@ function fakeNode() {
     },
   };
 
-  /** A token transfer's Transfer log, so the adapter's proof can read it. */
   function logsOf(txid: string) {
     const tx = known.get(txid)!;
     if (tx.data === "0x") return [];
@@ -129,7 +122,6 @@ function fakeNode() {
     },
     setBalance: (address: string, wei: bigint) => balances.set(getAddress(address), wei),
     setTokenBalance: (address: string, units: bigint) => tokenBalances.set(getAddress(address), units),
-    /** Mines every pooled transaction in a new block; visibility as given (the race: hidden). */
     mineAll(visibility: Partial<Omit<Mined, "block">> = {}) {
       head += 1n;
       for (const [txid, p] of pool) {
@@ -138,11 +130,9 @@ function fakeNode() {
       }
       pool.clear();
     },
-    /** Makes every mined transaction readable, as the lagging node catches up. */
     revealAll() {
       for (const m of mined.values()) Object.assign(m, { receiptVisible: true, txVisible: true, receiptLagReads: 0 });
     },
-    /** Another transaction from `address` takes `nonce` in a new block; our pooled one is dropped. */
     steal(address: string, nonce: number) {
       head += 1n;
       usedBy(address).set(nonce, head);
@@ -183,7 +173,6 @@ async function nativeSetup() {
       return true;
     },
   });
-  // First call: signs, saves, broadcasts both transfers (nonces 0 and 1).
   const first = await adapter.payout(request());
   assert.equal(first.status, "pending", show(first));
   assert.equal(node.sent.length, 2);

@@ -13,9 +13,6 @@ import { openSecret } from "../../src/security/secret-envelope.js";
 import { logIn, postJson, registerMerchant, startTestApp } from "../helpers/http-app.js";
 import { signChallenge } from "../helpers/recovery-signer.js";
 
-// Recovery with the 12 words: reset TOTP, or get a new account number.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 let baseUrl: string;
 let db: Db;
 let stop: () => Promise<void>;
@@ -34,7 +31,6 @@ after(async () => {
 
 const cookieOf = (headers: Headers) => headers.getSetCookie()[0]?.split(";")[0];
 
-/** A merchant who finished the first login and set up TOTP. */
 async function establishedMerchant() {
   const merchant = await registerMerchant(baseUrl);
   userIds.push(merchant.userId);
@@ -42,7 +38,6 @@ async function establishedMerchant() {
   return { ...merchant, cookie, totpSecret };
 }
 
-/** What the browser does: only the 12 words are needed, not the account number. */
 async function recover(path: "reset-totp" | "new-account-number", recoveryPhrase: string) {
   const recoveryPublicKey = derivePublicKeyFromMnemonic(recoveryPhrase)!;
   const challenge = (await postJson(`${baseUrl}/auth/challenge`, { recoveryPublicKey })).body.data.challenge;
@@ -127,7 +122,7 @@ describe("a new account number from the 12 words", () => {
     assert.equal(
       openSecret("account-number", {
         keyVersion: sealed.keyVersion,
-        // The connection promotes binary fields to plain Buffers.
+        // WHY: the native connection promotes binary fields to plain Buffers.
         initialisationVector: sealed.initialisationVector,
         authenticationTag: sealed.authenticationTag,
         ciphertext: sealed.ciphertext,

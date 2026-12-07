@@ -5,24 +5,17 @@ import { describe, it } from "node:test";
 import recorded from "../fixtures/blockbook/address-txs-page1.json" with { type: "json" };
 import { createBlockbookApi, getBlockbookPayments } from "../../src/chains/blockbook.js";
 
-// tests/fixtures/blockbook/address-txs-page1.json is a real Blockbook reply for
-// the genesis address, recorded 2026-09-20 with details=txs&pageSize=2. Both
-// transactions pay it exactly 546 satoshi (dust) and send the rest elsewhere,
-// which is precisely the case the output filter has to get right.
 const ADDRESS = recorded.address;
 const [TX_A, TX_B] = recorded.transactions;
 
-/** A one-page listing built from the recorded reply, with fields overridden. */
 function page(overrides: Record<string, unknown> = {}) {
   return { ...recorded, page: 1, totalPages: 1, ...overrides };
 }
 
-/** A real-looking 64-hex txid from a readable name (the parser rejects others). */
 function txid(name: string) {
   return createHash("sha256").update(name).digest("hex");
 }
 
-/** A transaction shaped like the recorded ones, paying `outputs`. */
 function tx(name: string, outputs: { value: string; to: string; isAddress?: boolean }[], confirmations = 0) {
   return {
     txid: txid(name),
@@ -33,8 +26,6 @@ function tx(name: string, outputs: { value: string; to: string; isAddress?: bool
 
 type Reply = { body: unknown; status?: number } | Error;
 
-/** Routes by the `page` query parameter, records every url it was asked. */
-/** The BTC listing through a Blockbook client on the production URL, with `fetcher` behind it. */
 function getBtcPayments(address: string, fetcher: typeof fetch) {
   return getBlockbookPayments(createBlockbookApi({ baseUrl: "https://btcbook.nownodes.io/api/v2", label: "BTC", fetcher }), address);
 }
@@ -62,8 +53,6 @@ describe("getBtcPayments reading the recorded listing", () => {
   });
 
   it("counts only the output that reached the address, not the whole transaction", async () => {
-    // TX_A moves 10694 satoshi in total; 546 of it lands on the address and
-    // 10148 goes back to the payer as change.
     const { fetcher } = fakeFetcher({ 1: { body: page() } });
     const payments = await getBtcPayments(ADDRESS, fetcher);
 
@@ -80,8 +69,6 @@ describe("getBtcPayments reading the recorded listing", () => {
   });
 
   it("carries Blockbook's blockTime through as the time the payment was seen", async () => {
-    // Both recorded transactions are in the mempool (blockHeight -1), where
-    // Blockbook's blockTime is when it first saw them.
     const { fetcher } = fakeFetcher({ 1: { body: page() } });
     const payments = await getBtcPayments(ADDRESS, fetcher);
 
@@ -99,7 +86,6 @@ describe("getBtcPayments reading the recorded listing", () => {
     const { fetcher } = fakeFetcher({ 1: { body: page() } });
     const payments = await getBtcPayments(ADDRESS, fetcher);
 
-    // Both recorded transactions were still in the mempool.
     assert.deepEqual(payments?.map((p) => p.confirmations), [0, 0]);
   });
 });
@@ -117,7 +103,6 @@ describe("getBtcPayments selecting outputs", () => {
   });
 
   it("skips a transaction that paid nothing to the address", async () => {
-    // e.g. one that spent from it: every output goes elsewhere.
     const body = page({ transactions: [tx("t1", [{ value: "1000", to: "bc1qsomeoneelse" }])] });
     const { fetcher } = fakeFetcher({ 1: { body } });
 
@@ -125,8 +110,6 @@ describe("getBtcPayments selecting outputs", () => {
   });
 
   it("ignores outputs that are not addresses, such as OP_RETURN", async () => {
-    // Non-zero on purpose: a zero would be dropped by the amount check
-    // regardless, and this test is for the isAddress flag alone.
     const body = page({ transactions: [tx("t1", [{ value: "546", to: ADDRESS, isAddress: false }])] });
     const { fetcher } = fakeFetcher({ 1: { body } });
 
@@ -134,7 +117,6 @@ describe("getBtcPayments selecting outputs", () => {
   });
 
   it("returns an empty list for an address with no history", async () => {
-    // Blockbook leaves `transactions` out entirely rather than sending [].
     const { transactions: _none, ...fresh } = page({ txs: 0, unconfirmedTxs: 0 });
     const { fetcher } = fakeFetcher({ 1: { body: fresh } });
 
@@ -142,7 +124,6 @@ describe("getBtcPayments selecting outputs", () => {
   });
 
   it("returns undefined when the listing counts transactions but leaves out their details", async () => {
-    // [] here would read as "nothing paid" for an address that has payments.
     const { transactions: _none, ...detailsMissing } = page({ txs: 2 });
     const { fetcher } = fakeFetcher({ 1: { body: detailsMissing } });
 
@@ -163,8 +144,6 @@ describe("getBtcPayments walking pages", () => {
   });
 
   it("counts a transaction once even if paging shows it twice", async () => {
-    // A payment arriving mid-listing shifts everything down a slot, so the
-    // last item of page 1 reappears as the first of page 2.
     const shared = tx("t-shared", [{ value: "100", to: ADDRESS }]);
     const { fetcher } = fakeFetcher({
       1: { body: page({ totalPages: 2, transactions: [tx("t1", [{ value: "1", to: ADDRESS }]), shared] }) },
@@ -196,8 +175,7 @@ describe("getBtcPayments walking pages", () => {
 });
 
 describe("getBtcPayments when the request fails", () => {
-  // Every failure is undefined, never []. An empty list would tell the
-  // caller "nothing has been paid" and could zero out a recorded payment.
+  // DECISION: every failure is undefined, never []: an empty list reads as "nothing paid" and could zero a recorded payment.
   it("returns undefined when the request throws", async () => {
     const { fetcher } = fakeFetcher({ 1: new Error("timeout") });
     assert.equal(await getBtcPayments(ADDRESS, fetcher), undefined);

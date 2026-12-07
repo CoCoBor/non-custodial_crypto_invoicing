@@ -7,15 +7,6 @@ import { after, before, describe, it } from "node:test";
 
 import type { Db } from "mongodb";
 
-// Swap mode with XMR on either side, over HTTP, with Exolix on (an API key
-// set): the real swap port (NEAR and Exolix behind the router), of which the
-// routes use only `supports` (no network). The xmr adapter is pointed
-// (MONERO_WALLET_RPC_URL, set before the app loads) at a stand-in for
-// monero-wallet-rpc that answers create_address. Exolix off:
-// tests/routes/swap-invoices.test.ts.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test.
-
-// Mainnet addresses from Monero's tests/functional_tests/validate_address.py.
 const SUBADDRESS = "8AsN91rznfkBGTY8psSNkJBg9SZgxxGGRUhGwRptBhgr5XSQ1XzmA9m8QAnoxydecSh5aLJXdrgXwTDMMZ1AuXsN1EX5Mtm";
 const MERCHANT_XMR = "44AFFq5kSiGBoZ4NMDwYtN18obc8AemS33DBLWs3H7otXft3XjrpDtQGv7SqSsaBYBb98uNbr2VBBEt7f2wfn3RVGQBEP3A";
 const MERCHANT_TRON = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8";

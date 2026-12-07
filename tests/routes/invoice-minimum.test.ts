@@ -10,12 +10,6 @@ import cryptos from "../../src/storage/cryptos.json" with { type: "json" };
 import { unusedSwap } from "../helpers/fake-swap.js";
 import { postJson, startTestApp } from "../helpers/http-app.js";
 
-// Spec story 42: an invoice below the asset's minimum amount is refused, and
-// a coin whose amount would be below its minimum is not offered. The amount
-// compared is what the payer is asked to send. Prices are set from the
-// minimums in cryptos.json, so the owner can change those numbers freely.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test.
-
 const BTC_ADDRESS = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
 const LTC_ADDRESS = new litecore.PrivateKey().toAddress().toString();
 const EVM_ADDRESS = "0x000000000000000000000000000000000000dEaD";
@@ -24,14 +18,12 @@ type Coin = keyof typeof cryptos;
 
 const minimumOf = (coin: Coin) => BigInt(cryptos[coin].min_invoice_amount);
 
-/** The USD price at which `coin`'s minimum is worth exactly `usd` dollars. */
 function priceWhereMinimumIsWorth(coin: Coin, usd: bigint): string {
   const scaled = usd * 10n ** BigInt(cryptos[coin].decimal);
   assert.equal(scaled % minimumOf(coin), 0n, `pick another worth for ${coin}: the price is not a whole number`);
   return (scaled / minimumOf(coin)).toString();
 }
 
-/** `units` of `coin` written as a decimal amount of the coin. */
 function asCoinAmount(coin: Coin, units: bigint): string {
   const decimals = cryptos[coin].decimal;
   const text = units.toString().padStart(decimals + 1, "0");
@@ -150,7 +142,6 @@ describe("the minimum invoice amount", () => {
 
 describe("coins offered on an invoice the payer picks the coin for", () => {
   it("leaves out a coin whose amount is below its minimum", async () => {
-    // At $2: the BTC minimum is worth $1 (offered), the LTC minimum $4 (not).
     prices = { btc: priceWhereMinimumIsWorth("btc", 1n), ltc: priceWhereMinimumIsWorth("ltc", 4n) };
     const m = await merchant({ btc: BTC_ADDRESS, ltc: LTC_ADDRESS });
 

@@ -7,11 +7,6 @@ import type { BlockbookApi } from "../../../src/chains/blockbook.js";
 import { createEvmRpc, type EvmRpc } from "../../../src/chains/evm-rpc.js";
 import token from "./TestToken.runtime.json" with { type: "json" };
 
-// A throwaway anvil node (Foundry) in Docker for the EVM payout tests. Never
-// mainnet: anvil makes its own chain. Chain id 1 stands in for Ethereum and
-// 56 for BNB Smart Chain. The base fee is 0, so eth_gasPrice stays at 1 gwei
-// and a payout's network cost is known exactly.
-
 const run = promisify(execFile);
 const IMAGE = "ghcr.io/foundry-rs/foundry:v1.9.0";
 export const NODE_GAS_PRICE = 1_000_000_000n;
@@ -34,13 +29,12 @@ export type AnvilNode = Awaited<ReturnType<typeof startAnvil>>;
 
 export async function startAnvil(name: "eth" | "bsc", chainId: number) {
   const container = `merchant-test-anvil-${name}`;
-  // Left behind by a run that was killed before its cleanup.
   await run("docker", ["rm", "-f", container]).catch(() => undefined);
   await run(
     "docker",
     [
       "run", "-d", "--rm", "--name", container, "-p", "127.0.0.1::8545", IMAGE,
-      // The image's entrypoint is `sh -c`: the command is one string.
+      // WHY: the image's entrypoint is `sh -c`: the command must be one string.
       `anvil --host 0.0.0.0 --chain-id ${chainId} --block-base-fee-per-gas 0`,
     ],
     { timeout: 300_000 },
@@ -55,7 +49,6 @@ export async function startAnvil(name: "eth" | "bsc", chainId: number) {
     if (hostPort === undefined) throw new Error(`no host port for ${container}: ${stdout}`);
     const url = `http://127.0.0.1:${hostPort}`;
 
-    // Test-side calls throw on any error; the adapter gets the real client.
     async function rpc<T = any>(method: string, params: unknown[] = []): Promise<T> {
       const response = await fetch(url, {
         method: "POST",
@@ -92,8 +85,7 @@ export async function startAnvil(name: "eth" | "bsc", chainId: number) {
       return txid.toLowerCase();
     }
 
-    // Automine can answer eth_sendRawTransaction before the block holding the
-    // transaction is queryable: a busy machine saw no receipt for ~30 ms.
+    // WHY: automine can answer the send before the block holding it is queryable (~30 ms seen).
     async function waitForReceipt(txid: string): Promise<{ status: string }> {
       const started = Date.now();
       for (;;) {
@@ -109,14 +101,13 @@ export async function startAnvil(name: "eth" | "bsc", chainId: number) {
       rpc,
       stop,
       chainId,
-      /** The backend's real JSON-RPC client, pointed at this node. */
       client: createEvmRpc({ url, label: `anvil-${name}`, sendApiKey: false }) as EvmRpc,
 
       async mine(blocks: number) {
         await rpc("anvil_mine", ["0x" + blocks.toString(16)]);
       },
       async blockNumber(): Promise<bigint> {
-        // A raw call: ethers' provider caches the block number.
+        // WHY: a raw call: ethers' provider caches the block number.
         return BigInt(await rpc<string>("eth_blockNumber"));
       },
       async balance(address: string): Promise<bigint> {
@@ -128,12 +119,10 @@ export async function startAnvil(name: "eth" | "bsc", chainId: number) {
       async setBalance(address: string, wei: bigint) {
         await rpc("anvil_setBalance", [address, "0x" + wei.toString(16)]);
       },
-      /** A payer sends native coin to `to`. Returns the txid. */
       async pay(to: string, wei: bigint): Promise<string> {
         return await send(funder, to, wei);
       },
 
-      /** Puts the test token's code at `contract` (a real token address) and sets it up. */
       async installToken(contract: string, decimals: number, noReturn: boolean) {
         await rpc("anvil_setCode", [contract, token.deployedBytecode]);
         await send(funder, contract, 0n, calldata("setup(uint8,bool)", ["uint8", "bool"], [decimals, noReturn]));
@@ -141,12 +130,10 @@ export async function startAnvil(name: "eth" | "bsc", chainId: number) {
       async tokenBalance(contract: string, owner: string): Promise<bigint> {
         return BigInt(await rpc<string>("eth_call", [{ to: contract, data: calldata("balanceOf(address)", ["address"], [owner]) }, "latest"]));
       },
-      /** A payer sends `units` of the token to `to` with a real transfer. Returns the txid. */
       async payToken(contract: string, to: string, units: bigint): Promise<string> {
         await send(funder, contract, 0n, calldata("mint(address,uint256)", ["address", "uint256"], [funder.address, units]));
         return await send(funder, contract, 0n, calldata("transfer(address,uint256)", ["address", "uint256"], [to, units]));
       },
-      /** What `txid` cost its sender in gas, from its receipt. */
       async gasCost(txid: string): Promise<bigint> {
         const receipt = await rpc<{ gasUsed: string; effectiveGasPrice: string }>("eth_getTransactionReceipt", [txid]);
         return BigInt(receipt.gasUsed) * BigInt(receipt.effectiveGasPrice);
@@ -165,11 +152,6 @@ export async function startAnvil(name: "eth" | "bsc", chainId: number) {
 type RpcTx = { hash: string; from: string; to: string | null; value: string; nonce: string };
 type RpcLog = { address: string; topics: string[]; data: string };
 
-/**
- * A Blockbook `/address/{address}?details=txs` answered from the node's own
- * blocks and receipts, in the shapes of Blockbook's openapi.yaml (Tx,
- * TokenTransfer, EthereumSpecific). One page; anvil chains are short.
- */
 export function blockbookShim(node: AnvilNode): BlockbookApi & { calls: string[] } {
   const calls: string[] = [];
   return {

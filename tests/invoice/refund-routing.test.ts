@@ -19,17 +19,12 @@ import { unusedSwap } from "../helpers/fake-swap.js";
 import { parseFeeRate, splitPayout } from "../../src/money/payout-split.js";
 import { openSecret, sealSecret } from "../../src/security/secret-envelope.js";
 
-// Closed invoices: the 7-day watch, refund routing and "too small to
-// forward", through one watcher pass with the chain faked at the registry
-// seam. The fake chain sweeps the whole deposit on payout, as BTC and TON do.
-// Needs a test database: MONGODB_URI=… MONGODB_DATABASE=merchant_test npm test
-
 const NOW = Date.parse("2026-11-17T12:00:00Z");
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const WEEK = 7 * DAY;
 const CREATED = NOW - 5 * MINUTE;
-const EXPIRES_AT = NOW + 25 * MINUTE; // lifetime 30 minutes
+const EXPIRES_AT = NOW + 25 * MINUTE;
 const NETWORK_COST = 1_000n;
 const FEE_RATE = parseFeeRate("0.05")!;
 
@@ -80,7 +75,6 @@ const CLOSED_AT: Record<Closed, number> = {
   completed: NOW,
 };
 
-/** A BTC invoice that closed at CLOSED_AT[status], watched for 7 days from then. */
 async function closedInvoice(status: Closed, userId: string, fields: Record<string, unknown> = {}) {
   const invoiceId = randomUUID();
   invoiceIds.push(invoiceId);
@@ -111,10 +105,6 @@ async function closedInvoice(status: Closed, userId: string, fields: Record<stri
 
 const A_PAID = { txid: "tx-on-time", amount: "100000", first_seen_at: NOW - MINUTE, confirmations: 1, on_time: true };
 
-/**
- * A completed invoice whose merchant payout swept `swept` from the deposit:
- * 100,000 received, 5,000 platform fee, 1,000 network cost.
- */
 async function completedInvoice(userId: string, fields: Record<string, unknown> = {}) {
   return await closedInvoice("completed", userId, {
     paid_amount: "100000",
@@ -131,24 +121,14 @@ async function completedInvoice(userId: string, fields: Record<string, unknown> 
   });
 }
 
-// ---------- The fake chain ----------
-
 type Deposit = { payments: ChainPayment[]; spent: Set<string> };
 
 type FakeChainOptions = {
-  /** What estimateNetworkCost answers. */
   estimate?: bigint | undefined;
-  /** Taken from the balance before a sweep, like TON's storage fee. */
   storageFee?: bigint;
-  /** The chain refuses a destination share below this, like BTC's dust limit. */
   dustLimit?: bigint;
 };
 
-/**
- * A chain where a payout sweeps every confirmed, unspent payment at the
- * deposit: it splits by F1, saves its checkpoint, "broadcasts", and proves
- * the saved plan on the next call.
- */
 function fakeChain(options: FakeChainOptions = {}) {
   const deposits = new Map<string, Deposit>();
   const failingLookups = new Set<string>();
@@ -222,11 +202,9 @@ function fakeChain(options: FakeChainOptions = {}) {
   };
 
   return {
-    /** The payer sends `amount` to `address`. */
     pay(address: string, txid: string, amount: bigint, fields: Partial<ChainPayment> = {}) {
       deposit(address).payments.push({ txid, amount, confirmations: 1, ...fields });
     },
-    /** A payout made before this test (the merchant payout) already spent it. */
     spent(address: string, ...txids: string[]) {
       for (const txid of txids) deposit(address).spent.add(txid);
     },
@@ -267,18 +245,13 @@ const routeTransfers = (invoice: Stored | Record<string, unknown>, n: number) =>
 const paymentPayouts = (invoice: Stored | Record<string, unknown>) =>
   Object.fromEntries(((invoice as Stored)?.payments ?? []).map((p) => [p.txid, p.payout ?? null]));
 
-/** Passes 6 minutes apart: closed invoices are looked at every 5 minutes. */
 async function passes(chain: ReturnType<typeof fakeChain>, from: number, count: number) {
   for (let i = 0; i < count; i += 1) {
     await runWatcherPass(chain.ports(from + i * 6 * MINUTE));
   }
 }
 
-// ---------- Where money on a closed invoice goes ----------
-
 describe("routing money that reaches a closed invoice", () => {
-  // Each row: an invoice that closed, then money on its deposit. 5% fee and a
-  // network cost of 1,000 sat; the refund address gets the rest.
   const cases: {
     name: string;
     status: Closed;
@@ -300,7 +273,6 @@ describe("routing money that reaches a closed invoice", () => {
         }),
       paid: [{ txid: "tx-partial", amount: 40_000n, seenAfterClose: -(EXPIRES_AT - NOW) }],
       lookAfterClose: MINUTE,
-      // fee ceil(40,000 × 5%) = 2,000; 40,000 − 2,000 − 1,000 = 37,000
       expect: { routed: { amount: 37_000n, platformFee: 2_000n, txids: ["tx-partial"] }, outcome: "partially_paid", onTime: { "tx-partial": true } },
     },
     {
@@ -309,7 +281,6 @@ describe("routing money that reaches a closed invoice", () => {
       setUp: (userId) => closedInvoice("cancelled", userId),
       paid: [{ txid: "tx-after-cancel", amount: 50_000n, seenAfterClose: DAY }],
       lookAfterClose: DAY + MINUTE,
-      // 50,000 − 2,500 − 1,000 = 46,500
       expect: { routed: { amount: 46_500n, platformFee: 2_500n, txids: ["tx-after-cancel"] }, outcome: "", onTime: { "tx-after-cancel": false } },
     },
     {
@@ -326,7 +297,6 @@ describe("routing money that reaches a closed invoice", () => {
       setUp: (userId) => completedInvoice(userId),
       paid: [{ txid: "tx-after-completion", amount: 30_000n, seenAfterClose: 3 * DAY }],
       lookAfterClose: 3 * DAY + MINUTE,
-      // 30,000 − 1,500 − 1,000 = 27,500
       expect: { routed: { amount: 27_500n, platformFee: 1_500n, txids: ["tx-after-completion"] }, outcome: "", onTime: { "tx-on-time": true, "tx-after-completion": false } },
     },
     {
@@ -343,7 +313,6 @@ describe("routing money that reaches a closed invoice", () => {
       setUp: (userId) => closedInvoice("expired", userId),
       paid: [{ txid: "tx-late", amount: 20_000n, seenAfterClose: 10 * MINUTE }],
       lookAfterClose: 11 * MINUTE,
-      // 20,000 − 1,000 − 1,000 = 18,000
       expect: { routed: { amount: 18_000n, platformFee: 1_000n, txids: ["tx-late"] }, outcome: "", onTime: { "tx-late": false } },
     },
   ];
@@ -448,14 +417,11 @@ describe("where a refund route goes", () => {
   });
 });
 
-// ---------- Too small to forward ----------
-
 describe("money too small to forward", () => {
   it("stays at the deposit, marked, without asking the chain, when F1 leaves nothing; a top-up forwards it all", async () => {
     const userId = await merchant();
     const { invoiceId, address } = await closedInvoice("cancelled", userId);
     const chain = fakeChain();
-    // 1,000 sat: fee 50 + network 1,000 leave the refund address nothing.
     chain.pay(address, "tx-dust", 1_000n, { seenAt: NOW + MINUTE });
 
     await passes(chain, NOW + 2 * MINUTE, 2);
@@ -469,7 +435,6 @@ describe("money too small to forward", () => {
     await passes(chain, NOW + DAY + MINUTE, 2);
 
     invoice = await invoiceNow(invoiceId);
-    // 41,000: fee 2,050, network 1,000, refund address 37,950
     assert.deepEqual(routeTransfers(invoice, 1), [
       ["refund_route", REFUND, "37950", "confirmed"],
       ["platform_fee", PLATFORM, "2050", "confirmed"],
@@ -482,7 +447,6 @@ describe("money too small to forward", () => {
     const userId = await merchant();
     const { invoiceId, address } = await closedInvoice("cancelled", userId);
     const chain = fakeChain({ dustLimit: 546n });
-    // 1,500: fee 75, network 1,000, share 425 < 546
     chain.pay(address, "tx-small", 1_500n, { seenAt: NOW + MINUTE });
 
     await passes(chain, NOW + 2 * MINUTE, 1);
@@ -521,7 +485,6 @@ describe("money too small to forward", () => {
     assert.equal(chain.broadcastsFor(address).length, 0);
   });
 
-  /** A confirmed invoice paid in full with 1,000 sat: fee 50 + network 1,000 leave the merchant nothing. */
   async function dustInvoice(userId: string) {
     const invoiceId = randomUUID();
     invoiceIds.push(invoiceId);
@@ -591,7 +554,6 @@ describe("money too small to forward", () => {
     await passes(chain, NOW + DAY + MINUTE, 2);
 
     const invoice = await invoiceNow(invoiceId);
-    // 41,000: fee 2,050, network 1,000, refund address 37,950
     assert.deepEqual(routeTransfers(invoice, 1), [
       ["refund_route", REFUND, "37950", "confirmed"],
       ["platform_fee", PLATFORM, "2050", "confirmed"],
@@ -619,12 +581,9 @@ describe("money too small to forward", () => {
   });
 });
 
-// ---------- Accounting: what was paid out, from which payments, to whom ----------
-
 describe("accounting for money a payout swept", () => {
   it("records late money that the merchant payout swept as paid out by it, and never routes it again", async () => {
     const userId = await merchant();
-    // The payout swept 130,000: the on-time 100,000 and a late 30,000.
     const { invoiceId, address } = await completedInvoice(userId, {
       transfers: [
         { kind: "merchant_payout", to: PAYOUT, amount: "122500", txid: "payout-0", status: "confirmed" },
@@ -651,7 +610,6 @@ describe("accounting for money a payout swept", () => {
 
   it("counts a payment as swept though the chain's storage fee took a few units of it", async () => {
     const userId = await merchant();
-    // TON-like: the payout swept 129,997 of the 130,000 credited.
     const { invoiceId, address } = await completedInvoice(userId, {
       transfers: [
         { kind: "merchant_payout", to: PAYOUT, amount: "122497", txid: "payout-0", status: "confirmed" },
@@ -687,20 +645,17 @@ describe("accounting for money a payout swept", () => {
     const invoice = await invoiceNow(invoiceId);
     const calls = chain.callsFor(address);
     assert.equal(calls.length, 4);
-    // Every route starts without a checkpoint: never the merchant payout's, never the last route's.
     assert.equal(calls[0]?.checkpoint, undefined);
     assert.equal(calls[1]?.checkpoint?.state, `signed-${chain.broadcastsFor(address)[0]!.txid}`);
     assert.equal(calls[2]?.checkpoint, undefined);
     assert.equal(calls[3]?.checkpoint?.state, `signed-${chain.broadcastsFor(address)[1]!.txid}`);
     assert.equal(chain.broadcastsFor(address).length, 2);
     assert.deepEqual(paymentPayouts(invoice), { "tx-on-time": 0, "tx-late-1": 1, "tx-late-2": 2 });
-    // 20,000 − 1,000 − 1,000
     assert.deepEqual(routeTransfers(invoice, 2), [
       ["refund_route", REFUND, "18000", "confirmed"],
       ["platform_fee", PLATFORM, "1000", "confirmed"],
     ]);
     assert.deepEqual(invoice?.refund_routes?.map((r: { n: number; state: string }) => [r.n, r.state]), [[1, "paid"], [2, "paid"]]);
-    // The merchant payout's record is untouched.
     assert.equal(invoice?.received_amount, "94000");
     assert.equal(invoice?.tx?.out, "payout-0");
   });
@@ -734,8 +689,6 @@ describe("accounting for money a payout swept", () => {
   });
 });
 
-// ---------- The deposit key ----------
-
 describe("the key a refund route spends with", () => {
   it("is the deposit's own sealed key, intact, so the chain can open it", async () => {
     const userId = await merchant();
@@ -753,15 +706,12 @@ describe("the key a refund route spends with", () => {
   });
 });
 
-// ---------- Crashes, races and failures ----------
-
 describe("a refund route that is interrupted or fails", () => {
   it("is never paid twice after a crash that follows a saved checkpoint", async () => {
     const userId = await merchant();
     const { invoiceId, address } = await closedInvoice("cancelled", userId);
     const chain = fakeChain();
     chain.pay(address, "tx-late", 50_000n, { seenAt: NOW + MINUTE });
-    // Pass 1 saves the checkpoint, broadcasts, then the process dies.
     chain.payoutWith(async (request) => {
       await chain.sweep(request);
       throw new Error("process killed");
@@ -886,8 +836,6 @@ describe("a refund route that is interrupted or fails", () => {
   });
 });
 
-// ---------- The 7-day watch ----------
-
 describe("the 7-day watch", () => {
   it("starts when an unpaid invoice expires", async () => {
     const invoiceId = randomUUID();
@@ -970,7 +918,6 @@ describe("the 7-day watch", () => {
     const invoice = await invoiceNow(invoiceId);
     assert.equal(invoice?.status, "completed");
     assert.equal(invoice?.watch_until, NOW + MINUTE + WEEK);
-    // The merchant payout is not a refund route.
     assert.equal(chain.callsFor(address)[0]?.destinationKind, "merchant_payout");
     assert.equal(invoice?.refund_routes?.length ?? 0, 0);
   });

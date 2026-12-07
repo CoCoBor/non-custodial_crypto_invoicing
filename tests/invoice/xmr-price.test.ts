@@ -4,12 +4,7 @@ import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
 import { getPrice, getTicker } from "../../src/invoice/price.function.js";
 
-// XMR's USD price (owner decision 2026-11-19: XT and Bitfinex count for XMR,
-// HTX added; since 2026-11-20 XT and Bitfinex count for every coin).
-// Replies come from one snapshot in tests/fixtures/prices-xmr: every XMR/USDT
-// market and every USDT/USD market weighted on 2026-11-18 (so not Bitfinex's,
-// which answers 404 here), recorded within 1.4 s that day with one public GET
-// each. No network.
+// DECISION: XT and Bitfinex count for XMR and HTX was added (owner, 2026-11-19).
 
 type Recording = { url: string; status: number; file: string; exchange: string };
 const snapshot = JSON.parse(
