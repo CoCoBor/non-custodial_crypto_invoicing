@@ -13,7 +13,10 @@
     "typecheck": "tsc -p tsconfig.test.json",
     "build": "tsc",
     "start": "node dist/server.js",
-    "watch:once": "tsx src/invoices/run-watcher-once.ts"
+    "watch:once": "tsx src/invoices/run-watcher-once.ts",
+    "lint": "tools/lint/node_modules/.bin/eslint --config tools/lint/eslint.config.js --max-warnings 0 src tests",
+    "lint:install": "npm ci --prefix tools/lint",
+    "hooks:install": "git config core.hooksPath .githooks"
   },
   "dependencies": {
     "@noble/ed25519": "^3.1.0",
