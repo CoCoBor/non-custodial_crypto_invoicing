@@ -5,22 +5,23 @@ import type {
   ChainRegistry,
   PayoutCheckpoint,
   PayoutRequest,
-  PayoutResult,
-  PayoutSplit,
-  Transfer,
 } from "../chains/adapter.js";
 import { Invoice } from "../database/invoices.model.js";
 import { User } from "../database/users.model.js";
-import { payoutSplit } from "../money/payout-split.js";
-import { LATE_PAYMENT_NOTE_PREFIX } from "../swap/near.js";
-import type { SwapPort, SwapRef } from "../swap/swap-port.js";
+import type { SwapPort } from "../swap/swap-port.js";
 import {
   depositKeyOf,
   DESTINATION_KINDS,
   feeRateOf,
+  followSwap,
+  reviewNote,
+  sendPayout,
   storeTransfers,
-  STUCK_PAYOUT_MS,
+  type PayoutSlot,
+  type PayoutStep,
+  type PayoutTarget,
   type StoredTransfer,
+  type SwapUpdate,
 } from "./deposit-payout.js";
 import {
   assignPayments,
@@ -30,16 +31,7 @@ import {
   type LedgerPayment,
   type Sweep,
 } from "./payment-ledger.js";
-import {
-  hintSwapStart,
-  maxLossOf,
-  payIntoSwap,
-  quoteRef,
-  refundToOf,
-  seenDelivery,
-  swapRecord,
-  swapRefOf,
-} from "./swap-payout.js";
+import { maxLossOf, refundToOf } from "./swap-payout.js";
 import { ROUTE_GRACE_MS } from "./watch-window.js";
 
 // The 7-day watch of a closed invoice's deposit, and refund routing: money
@@ -385,8 +377,8 @@ async function startRoute(watch: Watch, ready: LedgerPayment[]): Promise<void> {
   if (!destination) {
     return await save(watch, {
       outcome: "held_for_manual_handling",
-      review_reason: withLateNote(
-        invoice,
+      review_reason: reviewNote(
+        invoice.review_reason,
         `Held for manual handling: ${money} is at deposit address ${invoice.address}, and the merchant has no valid ${adapter.asset} refund or payout address${invoice.to_crypto && invoice.to_crypto !== adapter.asset ? ` (and no swap to ${invoice.to_crypto} can be made${invoice.refund_routes.some((r) => r.source === "swap_to_receive_coin" && r.state === "refunded") ? ": a swap of this money was already refunded" : ""})` : ""}. If the merchant sets one before ${until}, the watcher forwards it; otherwise forward it by hand with the deposit key.`,
       ),
     });
@@ -395,84 +387,28 @@ async function startRoute(watch: Watch, ready: LedgerPayment[]): Promise<void> {
   if (!depositKey) {
     return await save(watch, {
       outcome: "held_for_manual_handling",
-      review_reason: withLateNote(invoice, `Held for manual handling: the deposit key is missing, so ${money} at deposit address ${invoice.address} can't be moved. Restore the key from backup.`),
+      review_reason: reviewNote(invoice.review_reason, `Held for manual handling: the deposit key is missing, so ${money} at deposit address ${invoice.address} can't be moved. Restore the key from backup.`),
     });
   }
   const feeRate = await feeRateOf(invoice);
   if (typeof feeRate === "string") {
     return await save(watch, {
       outcome: "held_for_manual_handling",
-      review_reason: withLateNote(invoice, `Held for manual handling: ${feeRate}. ${money} is still at deposit address ${invoice.address}. Fix the rate and the watcher forwards it.`),
+      review_reason: reviewNote(invoice.review_reason, `Held for manual handling: ${feeRate}. ${money} is still at deposit address ${invoice.address}. Fix the rate and the watcher forwards it.`),
     });
   }
 
-  const n = nextRouteNumber(invoice);
-  const split = payoutSplit({ feeRate, feeExempt: feePaidMoney(invoice, n) });
-  if (destination.source === "swap_to_receive_coin") {
-    return await startSwapRoute(watch, ready, destination, depositKey, split);
-  }
-
-  // F1 with the expected network cost first; the chain's own dust or rent
-  // limit is the adapter's too_small below.
-  const estimate = await adapter.estimateNetworkCost();
-  if (typeof estimate === "bigint" && split(totalOf(ready), estimate) === undefined) {
-    return await save(watch, { outcome: "too_small_to_forward" });
-  }
-
-  const route = routeRequest(watch, { n, ...destination }, undefined, depositKey, split);
-  const result = await adapter.payout(route.request);
-  await recordRouteResult(watch, route, result);
+  const received = totalOf(ready);
+  const slot = routeSlot(watch, nextRouteNumber(invoice), destination.source);
+  const target: PayoutTarget =
+    destination.source === "swap_to_receive_coin"
+      ? { kind: "swap", to: destination.to, recipient: destination.recipient, maxLossBps: await maxLossOf(invoice), received }
+      : { kind: "address", destination: destination.destination, received };
+  await sendPayout({ slot, adapter, depositKey, feeRate, target, ports: watch.ports });
 }
 
 function nextRouteNumber(invoice: ClosedInvoice): number {
   return Math.max(0, ...invoice.refund_routes.map((r) => r.n)) + 1;
-}
-
-/** Refund routing's last step: quote a swap into the receive coin and pay exactly that into it. */
-async function startSwapRoute(
-  watch: Watch,
-  ready: LedgerPayment[],
-  destination: Extract<Destination, { source: "swap_to_receive_coin" }>,
-  depositKey: PayoutRequest["depositKey"],
-  split: PayoutSplit,
-): Promise<void> {
-  const { invoice, adapter } = watch;
-  const n = nextRouteNumber(invoice);
-  const saver = routeSaver(watch, { n }, undefined);
-  const answer = await payIntoSwap({
-    adapter,
-    swap: watch.ports.swap,
-    to: destination.to,
-    recipient: destination.recipient,
-    maxLossBps: await maxLossOf(invoice),
-    received: totalOf(ready),
-    request: { depositAddress: invoice.address, depositKey, split, minimumAmount: 1n },
-    save: async (next, quote) =>
-      await saver.save(next, {
-        destination: quote.depositAddress,
-        source: "swap_to_receive_coin",
-        swap: { ...swapRecord(quote, destination.to, destination.recipient), version: 1, notified_version: 0 },
-      }),
-  });
-
-  if (answer.kind === "too_small") return await save(watch, { outcome: "too_small_to_forward" });
-  if (answer.kind === "wait") {
-    console.warn(`Refund route ${n} swap waiting (${answer.reason}):`, invoice.invoice_id);
-    return await save(watch, {
-      outcome: baseOutcome(watch),
-      ...(answer.review !== undefined ? { review_reason: withLateNote(invoice, answer.review) } : {}),
-    });
-  }
-  const run: RouteRun = {
-    route: {
-      n,
-      destination: answer.quote?.depositAddress ?? destination.recipient,
-      source: "swap_to_receive_coin",
-      ...(answer.quote ? { swapRef: quoteRef(answer.quote) } : {}),
-    },
-    ...saver,
-  };
-  await recordRouteResult(watch, run, answer.result);
 }
 
 async function followRoute(watch: Watch, stored: StoredRoute): Promise<void> {
@@ -481,195 +417,185 @@ async function followRoute(watch: Watch, stored: StoredRoute): Promise<void> {
   const feeRate = await feeRateOf(invoice);
   if (!depositKey || typeof feeRate === "string") {
     return await save(watch, {
-      review_reason: withLateNote(invoice, `Refund route ${stored.n} is saved but can't be followed: ${depositKey ? feeRate : "the deposit key is missing"}. Its transaction may still land; check deposit address ${invoice.address} on an explorer before sending anything.`),
+      review_reason: reviewNote(invoice.review_reason, `Refund route ${stored.n} is saved but can't be followed: ${depositKey ? feeRate : "the deposit key is missing"}. Its transaction may still land; check deposit address ${invoice.address} on an explorer before sending anything.`),
     });
   }
-  const checkpoint: PayoutCheckpoint = {
+  const slot = routeSlot(watch, stored.n, stored.source);
+  await sendPayout({ slot, adapter: watch.adapter, depositKey, feeRate, ports: watch.ports });
+}
+
+/** A route whose deposit reached the swap: moves it on from the provider's status. */
+async function followRouteSwap(watch: Watch, stored: StoredRoute): Promise<void> {
+  const { invoice } = watch;
+  if (!stored.swap?.deposit_address) {
+    return await save(watch, {
+      review_reason: reviewNote(invoice.review_reason, `Refund route ${stored.n} reached a swap but has no swap record (a bug or a manual DB edit). Check deposit address ${invoice.address} and the swap provider before sending anything.`),
+    });
+  }
+  await followSwap({ slot: routeSlot(watch, stored.n, stored.source), ports: watch.ports });
+}
+
+export async function refundRouteSlot(
+  invoiceId: string,
+  adapter: ChainAdapter,
+  ports: ClosedWatchPorts,
+  newRouteSource: StoredRoute["source"],
+): Promise<PayoutSlot | undefined> {
+  const invoice = await loadClosed(invoiceId);
+  if (!invoice || invoice.watch_done) return undefined;
+  const watch: Watch = { invoice, adapter, ports, now: ports.now(), version: invoice.watch_version ?? 0, payments: invoice.payments };
+  const inFlight = invoice.refund_routes.find((r) => IN_FLIGHT.includes(r.state));
+  return inFlight ? routeSlot(watch, inFlight.n, inFlight.source) : routeSlot(watch, nextRouteNumber(invoice), newRouteSource);
+}
+
+function routeSlot(watch: Watch, n: number, source: StoredRoute["source"]): PayoutSlot {
+  const { invoice } = watch;
+  const stored = invoice.refund_routes.find((r) => r.n === n);
+  const following = stored !== undefined;
+  const checkpoint: PayoutCheckpoint | undefined = stored && {
     state: stored.raw ?? "",
     plan: {
       transfers: invoice.transfers
-        .filter((t) => t.payout === stored.n)
+        .filter((t) => t.payout === n)
         .map((t) => ({ kind: t.kind, to: t.to, amount: BigInt(t.amount), txid: t.txid })),
       platformFee: BigInt(stored.platform_fee || "0"),
       networkCost: BigInt(stored.network_fee || "0"),
     },
   };
-  const split = payoutSplit({ feeRate, feeExempt: feePaidMoney(invoice, stored.n) });
-  const route = routeRequest(watch, stored, checkpoint, depositKey, split);
-  const result = await watch.adapter.payout(route.request);
-  await recordRouteResult(watch, route, result);
-}
+  let swept = BigInt(stored?.swept || "0");
+  const swap = stored?.swap?.deposit_address ? stored.swap : undefined;
 
-type RouteFields = {
-  destination: string;
-  source: StoredRoute["source"];
-  /** The route's swap record, for a swap to the receive coin. */
-  swap?: Record<string, unknown>;
-};
-
-type RouteSaver = {
-  /** Saves the route's checkpoint; the first save pushes the route with `first`. */
-  save: (next: PayoutCheckpoint, first: RouteFields) => Promise<boolean>;
-  /** True once a checkpoint of this route is in the database. */
-  saved: () => boolean;
-  latestPlan: () => Transfer[];
-  swept: () => bigint;
-};
-
-type RouteRun = Omit<RouteSaver, "save"> & {
-  route: {
-    n: number;
-    destination: string;
-    source: StoredRoute["source"];
-    started_at?: number;
-    /** A swap route's swap, when it was quoted in this run. */
-    swapRef?: SwapRef;
-  };
-};
-
-function routeSaver(
-  watch: Watch,
-  route: { n: number; swept?: string | undefined },
-  checkpoint: PayoutCheckpoint | undefined,
-): RouteSaver {
-  const { invoice } = watch;
-  let claimed = checkpoint !== undefined;
-  let currentState = checkpoint?.state;
-  let latestPlan = checkpoint?.plan.transfers ?? [];
-  let swept = BigInt(route.swept || "0");
-
-  const save = async (next: PayoutCheckpoint, first: RouteFields): Promise<boolean> => {
+  const save = async (next: PayoutCheckpoint, at: { previous: string | undefined; destination: string; swap?: Record<string, unknown> }) => {
     const nextSwept = sweptBy(next.plan);
-    const planned = storeTransfers(next.plan.transfers, "pending", route.n);
+    const planned = storeTransfers(next.plan.transfers, "pending", n);
     const amounts = {
       swept: nextSwept.toString(),
       platform_fee: next.plan.platformFee.toString(),
       network_fee: next.plan.networkCost.toString(),
     };
-    const result = claimed
-      ? await Invoice.updateOne(
-          {
-            invoice_id: invoice.invoice_id,
-            ...versionIs(watch.version),
-            refund_routes: { $elemMatch: { n: route.n, state: "processing", raw: currentState } },
-          },
-          {
-            $set: {
-              "refund_routes.$.raw": next.state,
-              "refund_routes.$.swept": amounts.swept,
-              "refund_routes.$.platform_fee": amounts.platform_fee,
-              "refund_routes.$.network_fee": amounts.network_fee,
-              transfers: [...invoice.transfers.filter((t) => t.payout !== route.n), ...planned],
+    const result =
+      at.previous !== undefined
+        ? await Invoice.updateOne(
+            {
+              invoice_id: invoice.invoice_id,
+              ...versionIs(watch.version),
+              refund_routes: { $elemMatch: { n, state: "processing", raw: at.previous } },
             },
-            $inc: { watch_version: 1 },
-          },
-        ).exec()
-      : await Invoice.updateOne(
-          {
-            invoice_id: invoice.invoice_id,
-            status: invoice.status,
-            watch_done: { $ne: true },
-            ...versionIs(watch.version),
-            "refund_routes.n": { $ne: route.n },
-          },
-          {
-            $push: {
-              refund_routes: {
-                n: route.n,
-                destination: first.destination,
-                source: first.source,
-                state: "processing",
-                raw: next.state,
-                ...amounts,
-                started_at: watch.now,
-                settled_at: null,
-                notified: false,
-                ...(first.swap ? { swap: first.swap } : {}),
+            {
+              $set: {
+                "refund_routes.$.raw": next.state,
+                "refund_routes.$.swept": amounts.swept,
+                "refund_routes.$.platform_fee": amounts.platform_fee,
+                "refund_routes.$.network_fee": amounts.network_fee,
+                transfers: [...invoice.transfers.filter((t) => t.payout !== n), ...planned],
               },
-              transfers: { $each: planned },
+              $inc: { watch_version: 1 },
             },
-            $set: { payments: watch.payments },
-            $inc: { watch_version: 1 },
-          },
-        ).exec();
+          ).exec()
+        : await Invoice.updateOne(
+            {
+              invoice_id: invoice.invoice_id,
+              status: invoice.status,
+              watch_done: { $ne: true },
+              ...versionIs(watch.version),
+              "refund_routes.n": { $ne: n },
+            },
+            {
+              $push: {
+                refund_routes: {
+                  n,
+                  destination: at.destination,
+                  source,
+                  state: "processing",
+                  raw: next.state,
+                  ...amounts,
+                  started_at: watch.now,
+                  settled_at: null,
+                  notified: false,
+                  ...(at.swap ? { swap: { ...at.swap, version: 1, notified_version: 0 } } : {}),
+                },
+                transfers: { $each: planned },
+              },
+              $set: { payments: watch.payments },
+              $inc: { watch_version: 1 },
+            },
+          ).exec();
     if (result.matchedCount !== 1) {
-      console.warn("Another run saved this refund route first:", invoice.invoice_id, route.n);
+      console.warn("Another run saved this refund route first:", invoice.invoice_id, n);
       return false;
     }
     watch.version += 1;
-    claimed = true;
-    currentState = next.state;
-    latestPlan = next.plan.transfers;
     swept = nextSwept;
     return true;
   };
 
-  return { save, saved: () => claimed, latestPlan: () => latestPlan, swept: () => swept };
-}
-
-function routeRequest(
-  watch: Watch,
-  route: { n: number; destination: string; source: StoredRoute["source"]; started_at?: number; swept?: string },
-  checkpoint: PayoutCheckpoint | undefined,
-  depositKey: PayoutRequest["depositKey"],
-  split: PayoutSplit,
-): RouteRun & { request: PayoutRequest } {
-  const saver = routeSaver(watch, route, checkpoint);
-  const request: PayoutRequest = {
-    depositAddress: watch.invoice.address,
-    depositKey,
-    destination: route.destination,
-    destinationKind: route.source === "swap_to_receive_coin" ? "swap_deposit" : "refund_route",
-    receiveAsset: watch.adapter.asset,
-    split,
+  return {
+    name: `Refund route ${n}`,
+    depositAddress: invoice.address,
+    destinationKind: "refund_route",
+    feeExempt: feePaidMoney(invoice, n),
     // Forward whatever the deposit holds: a fixed minimum could never be met
     // once a storage fee (TON) has taken part of it.
     minimumAmount: 1n,
-    checkpoint,
-    saveCheckpoint: async (next) => await saver.save(next, { destination: route.destination, source: route.source }),
+    // F1 with the expected network cost first; the chain's own dust or rent
+    // limit is the adapter's too_small.
+    checkEstimateFirst: true,
+    savedAt: stored?.started_at,
+    saved: stored && checkpoint && {
+      checkpoint,
+      destination: stored.destination,
+      intoSwap: stored.source === "swap_to_receive_coin",
+    },
+    swap: swap && { record: swap, recipient: swap.recipient, receiveAsset: swap.receive_crypto },
+    save,
+    record: async (step) => await recordRouteStep(watch, { n, source, following, swept: () => swept, swap }, step),
   };
-  return { request, route, saved: saver.saved, latestPlan: saver.latestPlan, swept: saver.swept };
 }
 
-async function recordRouteResult(watch: Watch, run: RouteRun, result: PayoutResult): Promise<void> {
-  const { invoice, now } = watch;
-  const { n } = run.route;
-  const startedAt = run.route.started_at;
-  const following = startedAt !== undefined;
+type RouteRun = {
+  n: number;
+  source: StoredRoute["source"];
+  following: boolean;
+  swept: () => bigint;
+  swap: StoredSwap | undefined;
+};
 
-  switch (result.status) {
-    case "pending": {
-      const review =
-        result.review ??
-        (following && now - startedAt >= STUCK_PAYOUT_MS
-          ? `Refund route ${n} not finished 24 hours after it was saved (${result.reason}). The funds stay at deposit address ${invoice.address} until it lands. Do not send them from another wallet: the saved route can still land.`
-          : undefined);
-      console.warn(`Refund route ${n} pending (${result.reason}):`, invoice.invoice_id);
-      return await save(watch, {
-        ...(following ? {} : { outcome: baseOutcome(watch) }),
-        ...(review !== undefined ? { review_reason: withLateNote(invoice, review) } : {}),
+async function recordRouteStep(watch: Watch, run: RouteRun, step: PayoutStep): Promise<boolean> {
+  const { invoice, now } = watch;
+  const { n } = run;
+  const note = (text: string) => reviewNote(invoice.review_reason, text);
+
+  switch (step.kind) {
+    case "pending":
+      console.warn(`Refund route ${n} pending (${step.reason}):`, invoice.invoice_id);
+      await save(watch, {
+        ...(run.following ? {} : { outcome: baseOutcome(watch) }),
+        ...(step.note !== undefined ? { review_reason: note(step.note) } : {}),
       });
-    }
+      return true;
 
     case "too_small":
       // Starting: nothing was sent and the money stays, marked. Following (a
       // rebuild found less than before): the saved route can still land.
-      return await save(watch, following ? {} : { outcome: "too_small_to_forward" });
+      await save(
+        watch,
+        run.following
+          ? { ...(step.note !== undefined ? { review_reason: note(step.note) } : {}) }
+          : { outcome: "too_small_to_forward" },
+      );
+      return true;
+
+    case "suspect":
+      await save(watch, { review_reason: note(step.note) });
+      return true;
 
     case "paid": {
-      if (!run.saved()) {
-        console.error("Refund route reported paid without a saved checkpoint:", invoice.invoice_id, n);
-        return await save(watch, {
-          review_reason: withLateNote(invoice, `Refund route ${n} reported paid without a saved checkpoint (an adapter bug). Check deposit address ${invoice.address} on an explorer.`),
-        });
-      }
       const sweeps = [
         ...sweepsOf(invoice).filter((s) => s.payout !== n),
         { payout: n, swept: run.swept() },
       ];
       watch.payments = assignPayments(watch.payments, sweeps);
       // A swap route's deposit reached the provider: it is paid once delivered.
-      const isSwap = run.route.source === "swap_to_receive_coin";
       const updated = await Invoice.updateOne(
         {
           invoice_id: invoice.invoice_id,
@@ -678,45 +604,40 @@ async function recordRouteResult(watch: Watch, run: RouteRun, result: PayoutResu
         },
         {
           $set: {
-            ...(isSwap ? { "refund_routes.$.state": "swapping" } : { "refund_routes.$.state": "paid", "refund_routes.$.settled_at": now }),
+            ...(step.intoSwap ? { "refund_routes.$.state": "swapping" } : { "refund_routes.$.state": "paid", "refund_routes.$.settled_at": now }),
             ...(watch.adapter.afterPayout !== undefined ? { "refund_routes.$.after_payout_pending": true } : {}),
             transfers: [
               ...invoice.transfers.filter((t) => t.payout !== n),
-              ...storeTransfers(result.transfers, "confirmed", n),
+              ...storeTransfers(step.transfers, "confirmed", n),
             ],
             payments: watch.payments,
             watch_checked_at: now,
             ...changesWithOutcome(watch, baseOutcome(watch)),
-            ...(result.note ? { review_reason: withLateNote(invoice, result.note) } : {}),
+            ...(step.note ? { review_reason: note(step.note) } : {}),
           },
           $inc: { watch_version: 1, ...outcomeBump(watch, baseOutcome(watch)) },
         },
       ).exec();
-      if (updated.matchedCount === 1) {
-        watch.version += 1;
-        console.log(isSwap ? "Refund route reached the swap:" : "Refund route paid:", invoice.invoice_id, n);
-        const deposit = result.transfers.find((t) => t.kind === "swap_deposit");
-        const storedSwap = invoice.refund_routes.find((r) => r.n === n)?.swap;
-        const swapRef = run.route.swapRef ?? (storedSwap?.deposit_address ? swapRefOf(storedSwap) : undefined);
-        if (isSwap && deposit && swapRef?.depositAddress === deposit.to) await hintSwapStart(watch.ports.swap, swapRef, deposit.txid);
-      }
-      return;
+      if (updated.matchedCount !== 1) return false;
+      watch.version += 1;
+      console.log(step.intoSwap ? "Refund route reached the swap:" : "Refund route paid:", invoice.invoice_id, n);
+      return true;
     }
 
     case "failed": {
       const failedTransfers = [
-        ...storeTransfers(run.latestPlan(), "failed", n),
-        ...storeTransfers(result.transfers, "confirmed", n),
+        ...storeTransfers(step.planned, "failed", n),
+        ...storeTransfers(step.landed, "confirmed", n),
       ];
       const held = {
         ...changesWithOutcome(watch, "held_for_manual_handling"),
-        review_reason: withLateNote(invoice, result.message),
+        review_reason: note(step.message),
         watch_done: true,
         payments: watch.payments,
         watch_checked_at: now,
       };
       const inc = { watch_version: 1, ...outcomeBump(watch, "held_for_manual_handling") };
-      const updated = run.saved()
+      const updated = step.saved
         ? await Invoice.updateOne(
             {
               invoice_id: invoice.invoice_id,
@@ -739,8 +660,8 @@ async function recordRouteResult(watch: Watch, run: RouteRun, result: PayoutResu
               $push: {
                 refund_routes: {
                   n,
-                  destination: run.route.destination,
-                  source: run.route.source,
+                  destination: step.destination,
+                  source: run.source,
                   state: "failed",
                   started_at: now,
                   settled_at: now,
@@ -753,84 +674,61 @@ async function recordRouteResult(watch: Watch, run: RouteRun, result: PayoutResu
             },
           ).exec();
       if (updated.matchedCount === 1) watch.version += 1;
-      console.error("Refund route failed:", invoice.invoice_id, n, result.message);
-      return;
+      console.error("Refund route failed:", invoice.invoice_id, n, step.message);
+      return updated.matchedCount === 1;
     }
+
+    case "swap_unknown":
+      await save(watch, {});
+      return false;
+
+    default:
+      return await recordRouteSwapStep(watch, run, step);
   }
 }
 
-/** A route whose deposit reached the swap: moves it on from the provider's status. */
-async function followRouteSwap(watch: Watch, stored: StoredRoute): Promise<void> {
+async function recordRouteSwapStep(
+  watch: Watch,
+  run: RouteRun,
+  step: Extract<PayoutStep, { swap: SwapUpdate }>,
+): Promise<boolean> {
   const { invoice, now } = watch;
-  const swap = stored.swap;
-  if (!swap?.deposit_address) {
-    return await save(watch, {
-      review_reason: withLateNote(invoice, `Refund route ${stored.n} reached a swap but has no swap record (a bug or a manual DB edit). Check deposit address ${invoice.address} and the swap provider before sending anything.`),
-    });
-  }
-  const reply = await watch.ports.swap.status(swapRefOf(swap));
-  if (reply === undefined) return await save(watch, {});
-
+  const { n } = run;
   const p = "refund_routes.$.";
-  const stuck = now - stored.started_at >= STUCK_PAYOUT_MS;
-  let set: Record<string, unknown> = { [`${p}swap.status`]: reply.status };
+  const set: Record<string, unknown> = Object.fromEntries(
+    Object.entries(step.swap.fields).map(([field, value]) => [`${p}swap.${field}`, value]),
+  );
   let outcome = baseOutcome(watch);
-  let review: string | undefined;
+  let review = "note" in step ? step.note : undefined;
   let held = false;
 
-  switch (reply.status) {
-    case "SUCCESS": {
-      set[`${p}swap.destination_txids`] = reply.deliveryTxids;
-      const delivery = await seenDelivery({
-        chains: watch.ports.chains,
-        receiveAsset: swap.receive_crypto,
-        recipient: swap.recipient,
-        deliveryTxids: reply.deliveryTxids,
-      });
-      if (delivery.kind === "unverifiable") {
-        review = `Refund route ${stored.n}: the swap provider reports the swap delivered. ${delivery.reason}.`;
-        break;
-      }
-      if (delivery.kind !== "seen") {
-        if (stuck) review = `Refund route ${stored.n}: the swap provider reports the swap delivered, but ${delivery.reason}. Check ${swap.recipient} on a ${swap.receive_crypto} explorer.`;
-        break;
-      }
-      set = {
-        ...set,
-        [`${p}state`]: "paid",
-        [`${p}settled_at`]: now,
-        [`${p}swap.amount_delivered`]: delivery.amount.toString(),
-        [`${p}swap.destination_txids`]: delivery.txids,
-        [`${p}swap.amount_refunded`]: (reply.refundedAmount ?? 0n).toString(),
-      };
+  switch (step.kind) {
+    case "swap_open":
       break;
-    }
-    case "REFUNDED":
+    case "swap_delivered":
+      set[`${p}state`] = "paid";
+      set[`${p}settled_at`] = now;
+      break;
+    case "swap_refunded":
       // The coins come back to the deposit as new money; refundDestination
       // will not swap them again.
-      set = {
-        ...set,
-        [`${p}state`]: "refunded",
-        [`${p}settled_at`]: now,
-        [`${p}swap.amount_refunded`]: (reply.refundedAmount ?? 0n).toString(),
-        [`${p}swap.refund_reason`]: reply.refundReason ?? "",
-      };
+      set[`${p}state`] = "refunded";
+      set[`${p}settled_at`] = now;
       break;
-    case "FAILED":
+    case "swap_failed":
       held = true;
       outcome = "held_for_manual_handling";
-      set = { ...set, [`${p}state`]: "failed", [`${p}settled_at`]: now };
-      review = `Held for manual handling: refund route ${stored.n}'s swap failed. Ask the swap provider about deposit address ${swap.deposit_address}; refunds go to deposit address ${invoice.address}. Provider says: ${reply.refundReason ?? "no reason given"}`;
+      set[`${p}state`] = "failed";
+      set[`${p}settled_at`] = now;
+      review = `Held for manual handling: refund route ${n}'s swap failed. Ask the swap provider about deposit address ${run.swap?.deposit_address}; refunds go to deposit address ${invoice.address}. Provider says: ${step.reason}`;
       break;
-    default:
-      if (stuck) review = `Refund route ${stored.n}'s swap not finished 24 hours after it was saved (provider status ${reply.status}, deposit address ${swap.deposit_address}). Ask the swap provider before sending anything.`;
   }
 
   const updated = await Invoice.updateOne(
     {
       invoice_id: invoice.invoice_id,
       ...versionIs(watch.version),
-      refund_routes: { $elemMatch: { n: stored.n, state: "swapping" } },
+      refund_routes: { $elemMatch: { n, state: "swapping" } },
     },
     {
       $set: {
@@ -838,17 +736,19 @@ async function followRouteSwap(watch: Watch, stored: StoredRoute): Promise<void>
         payments: watch.payments,
         watch_checked_at: now,
         ...changesWithOutcome(watch, outcome),
-        ...(review !== undefined ? { review_reason: withLateNote(invoice, review) } : {}),
+        ...(review !== undefined ? { review_reason: reviewNote(invoice.review_reason, review) } : {}),
         ...(held ? { watch_done: true } : {}),
       },
       $inc: {
         watch_version: 1,
         ...outcomeBump(watch, outcome),
-        ...(reply.status !== swap.status ? { [`${p}swap.version`]: 1 } : {}),
+        ...(step.swap.statusChanged ? { [`${p}swap.version`]: 1 } : {}),
       },
     },
   ).exec();
-  if (updated.matchedCount === 1) watch.version += 1;
+  if (updated.matchedCount !== 1) return false;
+  watch.version += 1;
+  return true;
 }
 
 // ---------- Ending the watch ----------
@@ -867,8 +767,8 @@ async function finish(watch: Watch): Promise<void> {
   await save(watch, {
     watch_done: true,
     outcome: "held_for_manual_handling",
-    review_reason: withLateNote(
-      invoice,
+    review_reason: reviewNote(
+      invoice.review_reason,
       `Held for manual handling: ${why} It should still be at deposit address ${invoice.address}; forward it by hand with the deposit key.`,
     ),
   });
@@ -910,12 +810,4 @@ async function save(watch: Watch, changes: { outcome?: string; [field: string]: 
   } else {
     console.warn("Closed-invoice watch: another run changed the invoice first:", watch.invoice.invoice_id);
   }
-}
-
-/** A review note that keeps an earlier late-payment note (see LATE_PAYMENT_NOTE_PREFIX). */
-function withLateNote(invoice: ClosedInvoice, text: string): string {
-  const current = invoice.review_reason ?? "";
-  const at = current.indexOf(LATE_PAYMENT_NOTE_PREFIX);
-  const late = at >= 0 && !text.startsWith(LATE_PAYMENT_NOTE_PREFIX) ? current.slice(at) : "";
-  return [text, late].filter(Boolean).join(" ");
 }

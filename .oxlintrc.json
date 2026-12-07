@@ -24,6 +24,30 @@
     {
       "files": ["src/**/*.ts"],
       "rules": { "architecture/invoice-status-via-module": "error" }
+    },
+    {
+      "files": ["src/**/*.ts"],
+      "rules": {
+        "architecture/swap-status-via-deposit-payout": "error",
+        "architecture/late-note-via-deposit-payout": "error",
+        "architecture/payout-via-deposit-payout": "error"
+      }
+    },
+    {
+      "files": ["src/invoice/deposit-payout.ts"],
+      "rules": {
+        "architecture/swap-status-via-deposit-payout": "off",
+        "architecture/late-note-via-deposit-payout": "off",
+        "architecture/payout-via-deposit-payout": "off"
+      }
+    },
+    {
+      "files": ["src/invoice/swap-payout.ts"],
+      "rules": { "architecture/payout-via-deposit-payout": "off" }
+    },
+    {
+      "files": ["src/swap/near.ts", "src/transactions/ton.ts"],
+      "rules": { "architecture/late-note-via-deposit-payout": "off" }
     }
   ]
 }

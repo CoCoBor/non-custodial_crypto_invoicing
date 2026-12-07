@@ -160,6 +160,65 @@ function invoiceStatusViaModule({ allowedFiles, allowedFolders, message }) {
   };
 }
 
+function calleeObjectName(node) {
+  let object = node;
+  while (object.type === "TSNonNullExpression" || object.type === "ParenthesizedExpression") object = object.expression;
+  if (object.type === "Identifier") return object.name;
+  if (object.type === "MemberExpression") return staticName(object.property, object.computed);
+  return undefined;
+}
+
+function onlyInModule({ names = [], calls = [], textPrefixes = [], message }) {
+  return {
+    meta: {
+      type: "problem",
+      schema: [],
+      messages: { forbidden: `"{{ name }}" is not allowed here. ${message}` },
+    },
+    create(context) {
+      function report(node, name) {
+        context.report({ node, messageId: "forbidden", data: { name } });
+      }
+
+      function checkText(node, text) {
+        const prefix = textPrefixes.find((p) => text.startsWith(p));
+        if (prefix !== undefined) report(node, prefix);
+      }
+
+      return {
+        ImportSpecifier(node) {
+          const name = staticName(node.imported, false);
+          if (names.includes(name)) report(node, name);
+        },
+        ExportSpecifier(node) {
+          const name = staticName(node.local, false);
+          if (node.parent?.source && names.includes(name)) report(node, name);
+        },
+        MemberExpression(node) {
+          const name = staticName(node.property, node.computed);
+          if (names.includes(name)) report(node.property, name);
+        },
+        CallExpression(node) {
+          const callee = node.callee;
+          if (callee.type !== "MemberExpression") return;
+          const method = staticName(callee.property, callee.computed);
+          for (const call of calls) {
+            if (method !== call.method) continue;
+            if (call.on === undefined) report(callee.property, `.${method}(`);
+            else if (calleeObjectName(callee.object) === call.on) report(callee.property, `${call.on}.${method}(`);
+          }
+        },
+        Literal(node) {
+          if (typeof node.value === "string") checkText(node, node.value);
+        },
+        TemplateLiteral(node) {
+          checkText(node, node.quasis[0]?.value.cooked ?? "");
+        },
+      };
+    },
+  };
+}
+
 export default {
   meta: { name: "architecture" },
   rules: {
@@ -180,6 +239,23 @@ export default {
       allowedFolders: ["src/database"],
       message:
         "Change an invoice's status only with moveInvoice or moveInvoices from src/invoice/invoice-status.ts (newInvoiceStatus for a new invoice): it writes the status, its time, its log entry and the watch window in one update. Pass the other fields as `set`.",
+    }),
+    "swap-status-via-deposit-payout": onlyInModule({
+      calls: [{ on: "swap", method: "status" }],
+      message:
+        "Only src/invoice/deposit-payout.ts asks the swap provider for a swap's status (followSwap). Give your flow a PayoutSlot and call followSwap.",
+    }),
+    "late-note-via-deposit-payout": onlyInModule({
+      names: ["LATE_PAYMENT_NOTE_PREFIX"],
+      textPrefixes: ["Late payment:"],
+      message:
+        "Only src/invoice/deposit-payout.ts keeps the late-payment note (reviewNote), and only the TON adapter writes one. Write review notes with reviewNote(current, text).",
+    }),
+    "payout-via-deposit-payout": onlyInModule({
+      names: ["payoutSplit", "payIntoSwap", "seenDelivery", "hintSwapStart"],
+      calls: [{ method: "payout" }],
+      message:
+        "Money leaves a deposit only through src/invoice/deposit-payout.ts (sendPayout, followSwap), which builds the fee split once. Give your flow a PayoutSlot instead of calling the adapter or the swap steps yourself.",
     }),
   },
 };
