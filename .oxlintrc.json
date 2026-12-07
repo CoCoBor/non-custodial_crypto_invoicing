@@ -20,6 +20,10 @@
     {
       "files": ["src/transactions/**/*.ts", "src/chains/**/*.ts"],
       "rules": { "architecture/adapters-not-import-payout-split": "error" }
+    },
+    {
+      "files": ["src/**/*.ts"],
+      "rules": { "architecture/invoice-status-via-module": "error" }
     }
   ]
 }
