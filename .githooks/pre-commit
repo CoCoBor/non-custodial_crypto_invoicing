@@ -13,11 +13,6 @@ if [ -n "$env_files" ]; then
   exit 1
 fi
 
-if [ ! -x tools/lint/node_modules/.bin/eslint ]; then
-  echo "pre-commit: ESLint is not installed. Run: npm run lint:install" >&2
-  exit 1
-fi
-
 echo "pre-commit: lint"
 npm run --silent lint
 

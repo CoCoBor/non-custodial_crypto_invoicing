@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": [],
+  "categories": { "correctness": "off" },
+  "jsPlugins": ["./lint/architecture.js"],
+  "options": {
+    "denyWarnings": true,
+    "reportUnusedDisableDirectives": "error"
+  },
+  "ignorePatterns": ["dist/**", "legacy-tests/**", "node_modules/**"],
+  "overrides": [
+    {
+      "files": ["src/**/*.ts"],
+      "rules": { "architecture/src-not-import-tests": "error" }
+    },
+    {
+      "files": ["src/transactions/**/*.ts", "src/chains/**/*.ts", "src/money/**/*.ts"],
+      "rules": { "architecture/core-not-import-express": "error" }
+    },
+    {
+      "files": ["src/transactions/**/*.ts", "src/chains/**/*.ts"],
+      "rules": { "architecture/adapters-not-import-payout-split": "error" }
+    }
+  ]
+}
