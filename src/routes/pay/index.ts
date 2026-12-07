@@ -5,16 +5,13 @@ import type { AppDeps } from "../../app.js";
 import { checkPayoutAddress, isAssetId } from "../../assets/payout-address.js";
 import { Invoice } from "../../database/invoices.model.js";
 import { User } from "../../database/users.model.js";
-import { DepositUnavailableError } from "../../chains/adapter.js";
 import { adapterFor } from "../../chains/registry.js";
 import { cancelIfUnpaid } from "../../invoice/cancel.js";
+import { quoteInvoice, unknownRefusal, type QuoteRefusal } from "../../invoice/coin-quote.js";
 import { coinOptions, recordChosenCoin } from "../../invoice/invoice.repository.js";
-import { newDepositOrUnavailable, refuseWithoutDeposit } from "../../invoice/new-deposit.js";
-import { askedAmountFor, refuseWithoutEstimate } from "../../invoice/payer-pays.js";
-import { isBelowMinimum, minInvoiceAmount } from "../../invoice/minimum-amount.js";
 import { askedAmount } from "../../invoice/payment-rules.js";
 import { returnUrlForPayer } from "../../invoice/return-url.js";
-import { lockPrice, lockedRateView, parsePriceUnit, priceView, type LockedRate } from "../../invoice/pricing.js";
+import { lockedRateView, parsePriceUnit, priceView, type LockedRate } from "../../invoice/pricing.js";
 import { publicRateLimit } from "../../middleware/public-rate-limit.js";
 import { answerCancel } from "../cancel-response.js";
 
@@ -88,6 +85,32 @@ function conflict(res: Response, code: string, message: string) {
   return res.status(409).json({ error: { code, message } });
 }
 
+function refuseQuote(res: Response, refusal: QuoteRefusal) {
+  switch (refusal.kind) {
+    case "no_price":
+    case "no_fx_rate":
+      return res.status(503).json({ error: { code: "PRICE_UNAVAILABLE", message: "no valid price" } });
+    case "payer_pays_unsupported":
+      return conflict(res, "PAYER_PAYS_NOT_SUPPORTED", `payer-pays invoices can't be paid in ${refusal.coin} yet`);
+    case "no_network_fee_estimate":
+      return res.status(503).json({ error: { code: "NETWORK_FEE_UNAVAILABLE", message: "no network fee estimate" } });
+    case "below_minimum":
+      return conflict(
+        res,
+        "COIN_BELOW_MINIMUM",
+        `at today's price this invoice is below the ${refusal.coin} minimum of ${refusal.minimum} smallest units; choose another coin`,
+      );
+    case "deposit_unavailable":
+      return res.status(503).json({
+        error: {
+          code: "DEPOSIT_UNAVAILABLE",
+          message: `${refusal.coin} deposits can't be made right now; try again later or pick another coin`,
+        },
+      });
+  }
+  return unknownRefusal(refusal);
+}
+
 async function findInvoice(id: string): Promise<PayerInvoice | undefined> {
   if (!invoiceIdSchema.safeParse(id).success) return undefined;
   return (await Invoice.findOne({ invoice_id: id }).lean().exec()) ?? undefined;
@@ -158,45 +181,26 @@ export function createPayRouter(deps: AppDeps) {
 
     // The rate is locked now, at the choice (spec story 47).
     const unit = parsePriceUnit(invoice.currency ?? undefined);
-    const payment =
-      unit === undefined
-        ? "price_unavailable"
-        : await lockPrice({
-            unit,
-            priceUnits: BigInt(invoice.amount_fiat),
-            coin,
-            getPrice: deps.getPrice,
-            getUsdToFiat: deps.getUsdToFiat,
-            now,
-          });
-    if (payment === "price_unavailable") {
-      return res.status(503).json({
-        error: { code: "PRICE_UNAVAILABLE", message: "no valid price" },
-      });
-    }
-
-    const asked = await askedAmountFor({
-      coin,
-      invoiceAmount: payment.amount,
+    if (unit === undefined) return refuseQuote(res, { kind: "no_price" });
+    const quoted = await quoteInvoice({
+      chain,
+      price: { unit, units: BigInt(invoice.amount_fiat) },
       feePaidByPayer: invoice.fee_paid_by_payer === true,
-      merchantFee: invoice.fee_rate || merchant.merchant_fee,
-      estimateNetworkCost: deps.estimateNetworkCost,
+      feeRate: invoice.fee_rate || merchant.merchant_fee,
+      deps,
+      now,
     });
-    if (typeof asked !== "bigint") return refuseWithoutEstimate(res, coin, asked);
-    if (isBelowMinimum(coin, asked)) {
-      return conflict(res, "COIN_BELOW_MINIMUM", `at today's price this invoice is below the ${coin} minimum of ${minInvoiceAmount(coin)} smallest units; choose another coin`);
-    }
+    if (!quoted.ok) return refuseQuote(res, quoted.refusal);
+    const { quote } = quoted;
 
-    const deposit = await newDepositOrUnavailable(chain);
-    if (deposit instanceof DepositUnavailableError) return refuseWithoutDeposit(res, deposit);
     const recorded = await recordChosenCoin({
       invoiceId: invoice.invoice_id,
-      crypto: coin,
+      crypto: quote.coin,
       toCrypto: payoutCoin,
-      amount: payment.amount,
-      askedAmount: asked,
-      lockedRate: payment.rate,
-      deposit,
+      amount: quote.invoiceAmount,
+      askedAmount: quote.askedAmount,
+      lockedRate: quote.lockedRate,
+      deposit: quote.deposit,
       payoutAddress,
       now,
     });

@@ -49,8 +49,8 @@ function exactDecimal(text: string): { units: bigint; scale: bigint } | undefine
 /**
  * Locks the rate for paying `priceUnits` of `unit` in `coin`: price unit →
  * USD → coin, rounded up once at the end so the payer is never asked for
- * less than the price. "price_unavailable": a price or a fresh FX rate is
- * missing.
+ * less than the price. "no_price": the coin's or the price asset's USD price
+ * is missing. "no_fx_rate": a fresh USD-to-fiat rate is missing.
  */
 export async function lockPrice(input: {
   unit: PriceUnit;
@@ -59,7 +59,7 @@ export async function lockPrice(input: {
   getPrice: AppDeps["getPrice"];
   getUsdToFiat: AppDeps["getUsdToFiat"];
   now: number;
-}): Promise<{ amount: bigint; rate: LockedRate } | "price_unavailable"> {
+}): Promise<{ amount: bigint; rate: LockedRate } | "no_price" | "no_fx_rate"> {
   const { unit, priceUnits, coin, now } = input;
   const rate: LockedRate = {
     locked_at: now,
@@ -81,14 +81,17 @@ export async function lockPrice(input: {
         : input.getUsdToFiat(unit)
       : input.getPrice(unit, "usd").then((price) => price && { rate: price, at: now }),
   ]);
-  if (coinPrice === undefined || !unitRate) return "price_unavailable";
+  const unitMissing = isFiatCode(unit) ? "no_fx_rate" : "no_price";
+  if (coinPrice === undefined) return "no_price";
+  if (!unitRate) return unitMissing;
   if (unitRate.at !== null && isFiatCode(unit) && !isFreshFxRate({ rate: unitRate.rate, at: unitRate.at }, now)) {
-    return "price_unavailable";
+    return "no_fx_rate";
   }
 
   const coinUsd = exactDecimal(coinPrice);
   const unitValue = exactDecimal(unitRate.rate);
-  if (!coinUsd || !unitValue) return "price_unavailable";
+  if (!coinUsd) return "no_price";
+  if (!unitValue) return unitMissing;
 
   rate.coin_price_usd = coinPrice;
   rate.coin_price_usd_at = now;

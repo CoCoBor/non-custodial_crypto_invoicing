@@ -120,7 +120,7 @@ const cases: RuleCase[] = [
     good: [
       { file: "src/invoice/deposit-payout.ts", exactPath: true, code: `export const reply = await ports.swap.status(ref);\n` },
       { file: "src/swap/example.ts", code: `export const status = async (swap: Ref) => await owner(swap).status(swap);\n` },
-      { file: "src/invoice/example.ts", code: `export const quote = await ports.swap.quote(request);\nexport const code = res.status(200);\n` },
+      { file: "src/invoice/example.ts", code: `export const quote = await ports.swap.quote(request);\nexport const code = order.status(ref);\n` },
       { file: "tests/invoice/example.test.ts", code: `export const reply = await swap.port.status(ref);\nexport const other = await t.swap.status(ref);\n` },
     ],
   },
@@ -161,6 +161,44 @@ const cases: RuleCase[] = [
       { file: "src/invoice/example.ts", code: `import { maxLossOf, refundToOf } from "./swap-payout.js";\nexport { maxLossOf, refundToOf };\n` },
       { file: "src/invoice/example.ts", code: `import { parseFeeRate, payerPaysAskedAmount } from "../money/payout-split.js";\nexport { parseFeeRate, payerPaysAskedAmount };\n` },
       { file: "tests/chains/example.test.ts", code: `import { payoutSplit } from "../../src/money/payout-split.js";\nexport const result = await adapter.payout({ split: payoutSplit({ feeRate }) });\n` },
+    ],
+  },
+  {
+    rule: "architecture/invoice-without-http",
+    bad: [
+      { file: "src/invoice/example.ts", code: `import type { Response } from "express";\nexport type { Response };\n` },
+      { file: "src/invoice/nested/example.ts", code: `import { Router } from "express";\nexport { Router };\n` },
+      { file: "src/invoice/example.ts", code: `import { answerCancel } from "../routes/cancel-response.js";\nexport { answerCancel };\n` },
+      { file: "src/invoice/example.ts", code: `export { publicRateLimit } from "../middleware/public-rate-limit.js";\n` },
+      { file: "src/invoice/example.ts", code: `export function refuse(res: Response) {\n  return res;\n}\n` },
+      { file: "src/invoice/example.ts", code: `export function refuse(res: any) {\n  return res.status(503).json({ error: "no price" });\n}\n` },
+      { file: "src/invoice/example.ts", code: `export function refuse(res: any) {\n  return res.sendStatus(409);\n}\n` },
+    ],
+    good: [
+      { file: "src/invoice/example.ts", code: `export const state = await order.status("ref");\n` },
+      { file: "src/invoice/example.ts", code: `const response = await fetch("https://example.com");\nexport const ok = response.status === 200 && (await response.json());\n` },
+      { file: "src/invoice/example.ts", code: `import { quoteInvoice } from "./coin-quote.js";\nexport const quoted = await quoteInvoice(input);\n` },
+      { file: "src/routes/example.ts", code: `import type { Response } from "express";\nexport function refuse(res: Response) {\n  return res.status(503).json({});\n}\n` },
+    ],
+  },
+  {
+    rule: "architecture/routes-quote-via-coin-quote",
+    bad: [
+      { file: "src/routes/example.ts", code: `import { askedAmountFor } from "../invoice/payer-pays.js";\nexport { askedAmountFor };\n` },
+      { file: "src/routes/pay/example.ts", code: `import { minInvoiceAmount } from "../../invoice/minimum-amount.js";\nexport { minInvoiceAmount };\n` },
+      { file: "src/routes/example.ts", code: `import { newDepositOrUnavailable } from "../invoice/new-deposit.js";\nexport { newDepositOrUnavailable };\n` },
+      { file: "src/routes/example.ts", code: `import { estimatePayoutNetworkCost } from "../invoice/network-cost.js";\nexport { estimatePayoutNetworkCost };\n` },
+      { file: "src/routes/example.ts", code: `export { getPrice } from "../invoice/price.function.js";\n` },
+      { file: "src/routes/invoice/example.ts", code: `import type { FxRate } from "../../invoice/fx-rates.js";\nexport type { FxRate };\n` },
+      { file: "src/routes/invoice/example.ts", code: `import { lockPrice } from "../../invoice/pricing.js";\nexport { lockPrice };\n` },
+      { file: "src/routes/invoice/example.ts", code: `import * as pricing from "../../invoice/pricing.js";\nexport const lock = pricing.lockPrice;\n` },
+      { file: "src/routes/example.ts", code: `export { lockPrice as lock } from "../invoice/pricing.js";\n` },
+    ],
+    good: [
+      { file: "src/routes/invoice/example.ts", code: `import { coinsAtLeastMinimum, quoteInvoice } from "../../invoice/coin-quote.js";\nexport { coinsAtLeastMinimum, quoteInvoice };\n` },
+      { file: "src/routes/pay/example.ts", code: `import { lockedRateView, parsePriceUnit, priceView } from "../../invoice/pricing.js";\nexport { lockedRateView, parsePriceUnit, priceView };\n` },
+      { file: "src/invoice/example.ts", code: `import { askedAmountFor } from "./payer-pays.js";\nimport { lockPrice } from "./pricing.js";\nexport { askedAmountFor, lockPrice };\n` },
+      { file: "src/example.ts", code: `import { estimatePayoutNetworkCost } from "./invoice/network-cost.js";\nexport { estimatePayoutNetworkCost };\n` },
     ],
   },
 ];

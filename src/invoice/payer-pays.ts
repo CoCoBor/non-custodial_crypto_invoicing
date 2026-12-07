@@ -1,5 +1,3 @@
-import type { Response } from "express";
-
 import type { AppDeps } from "../app.js";
 import type { AssetId } from "../assets/payout-address.js";
 import { parseFeeRate, payerPaysAskedAmount } from "../money/payout-split.js";
@@ -30,22 +28,4 @@ export async function askedAmountFor(input: {
     estimatedNetworkCost: estimate,
     feeRate,
   });
-}
-
-/** The answer when askedAmountFor gave no amount. */
-export function refuseWithoutEstimate(
-  res: Response,
-  coin: string,
-  result: "unsupported" | undefined,
-) {
-  return result === "unsupported"
-    ? res.status(409).json({
-        error: {
-          code: "PAYER_PAYS_NOT_SUPPORTED",
-          message: `payer-pays invoices can't be paid in ${coin} yet`,
-        },
-      })
-    : res.status(503).json({
-        error: { code: "NETWORK_FEE_UNAVAILABLE", message: "no network fee estimate" },
-      });
 }

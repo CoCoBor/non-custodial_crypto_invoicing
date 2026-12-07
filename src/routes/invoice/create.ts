@@ -5,13 +5,10 @@ import { ASSET_IDS, checkPayoutAddress } from "../../assets/payout-address.js";
 import * as invoiceRepo from "../../invoice/invoice.repository.js";
 import { adapterFor, depositAssets } from "../../chains/registry.js";
 import { toleranceBasisPoints } from "../../invoice/payment-rules.js";
-import { lockPrice, parsePriceAmount, parsePriceUnit, type PriceUnit } from "../../invoice/pricing.js";
-import { askedAmountFor, refuseWithoutEstimate } from "../../invoice/payer-pays.js";
-import { newDepositOrUnavailable, refuseWithoutDeposit } from "../../invoice/new-deposit.js";
-import { DepositUnavailableError } from "../../chains/adapter.js";
+import { parsePriceAmount, parsePriceUnit, type PriceUnit } from "../../invoice/pricing.js";
 import type { AppDeps } from "../../app.js";
 import { DEFAULT_SWAP_MAX_LOSS_BPS } from "../../invoice/swap-payout.js";
-import { coinsAtLeastMinimum, isBelowMinimum, refuseBelowMinimum } from "../../invoice/minimum-amount.js";
+import { coinsAtLeastMinimum, quoteInvoice, unknownRefusal, type QuoteRefusal } from "../../invoice/coin-quote.js";
 import { returnUrlSchema } from "../../invoice/return-url.js";
 
 const commonFields = {
@@ -96,8 +93,37 @@ function everyCoinBelowMinimum(res: Response) {
   });
 }
 
+function refuseQuote(res: Response, refusal: QuoteRefusal) {
+  switch (refusal.kind) {
+    case "no_price":
+    case "no_fx_rate":
+      return res.status(503).json({ error: { code: "PRICE_UNAVAILABLE", message: "no valid price" } });
+    case "payer_pays_unsupported":
+      return res.status(409).json({
+        error: { code: "PAYER_PAYS_NOT_SUPPORTED", message: `payer-pays invoices can't be paid in ${refusal.coin} yet` },
+      });
+    case "no_network_fee_estimate":
+      return res.status(503).json({ error: { code: "NETWORK_FEE_UNAVAILABLE", message: "no network fee estimate" } });
+    case "below_minimum":
+      return res.status(400).json({
+        error: {
+          code: "AMOUNT_BELOW_MINIMUM",
+          message: `the payer would be asked for ${refusal.asked} smallest ${refusal.coin} units, below the minimum of ${refusal.minimum}`,
+        },
+      });
+    case "deposit_unavailable":
+      return res.status(503).json({
+        error: {
+          code: "DEPOSIT_UNAVAILABLE",
+          message: `${refusal.coin} deposits can't be made right now; try again later or pick another coin`,
+        },
+      });
+  }
+  return unknownRefusal(refusal);
+}
+
 function pricing(price: { unit: PriceUnit; units: bigint }, feePaidByPayer: boolean, merchant: Merchant, deps: AppDeps) {
-  return { unit: price.unit, priceUnits: price.units, feePaidByPayer, feeRate: merchant.merchant_fee, deps, now: Date.now() };
+  return { price, feePaidByPayer, feeRate: merchant.merchant_fee, deps, now: Date.now() };
 }
 
 export function createInvoiceRouter(deps: AppDeps) {
@@ -178,47 +204,20 @@ async function createFixedCoinInvoice(
     });
   }
 
-  const depositAsset = chain.asset;
-  const payment = await lockPrice({
-    unit: price.unit,
-    priceUnits: price.units,
-    coin: depositAsset,
-    getPrice: deps.getPrice,
-    getUsdToFiat: deps.getUsdToFiat,
-    now: Date.now(),
-  });
-
-  if (payment === "price_unavailable")
-    return res.status(503).json({
-      error: {
-        code: "PRICE_UNAVAILABLE",
-        message: "no valid price",
-      },
-    });
-
-  const askedAmount = await askedAmountFor({
-    coin: depositAsset,
-    invoiceAmount: payment.amount,
-    feePaidByPayer: fee_paid_by_payer,
-    merchantFee: merchant.merchant_fee,
-    estimateNetworkCost: deps.estimateNetworkCost,
-  });
-  if (typeof askedAmount !== "bigint") return refuseWithoutEstimate(res, depositAsset, askedAmount);
-  if (isBelowMinimum(depositAsset, askedAmount)) return refuseBelowMinimum(res, depositAsset, askedAmount);
-
-  const deposit = await newDepositOrUnavailable(chain);
-  if (deposit instanceof DepositUnavailableError) return refuseWithoutDeposit(res, deposit);
+  const quoted = await quoteInvoice({ chain, ...pricing(price, fee_paid_by_payer, merchant, deps) });
+  if (!quoted.ok) return refuseQuote(res, quoted.refusal);
+  const { quote } = quoted;
 
   const invoice = await invoiceRepo.createInvoice({
     userId: merchant.user_id,
-    paymentUnits: payment.amount,
-    askedAmount,
+    paymentUnits: quote.invoiceAmount,
+    askedAmount: quote.askedAmount,
     feePaidByPayer: fee_paid_by_payer,
     priceUnit: price.unit,
     priceUnits: price.units,
-    lockedRate: payment.rate,
-    deposit,
-    crypto: depositAsset,
+    lockedRate: quote.lockedRate,
+    deposit: quote.deposit,
+    crypto: quote.coin,
     payoutAddress,
     toCrypto: to_crypto,
     lifetime,
