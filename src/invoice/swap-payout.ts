@@ -9,9 +9,9 @@ import type {
 import { User } from "../database/users.model.js";
 import type { SwapPort, SwapQuote, SwapRef } from "../swap/swap-port.js";
 
-// Paying a deposit into a swap, and proving the swap delivered. Shared by the
-// merchant payout (invoice.watcher.ts) and the refund route's swap to the
-// receive coin (closed-watch.ts). Rules: docs/domain.md ("Swap mode").
+// Paying a deposit into a swap, and proving the swap delivered. Used by
+// deposit-payout.ts, for the merchant payout and the refund route's swap to
+// the receive coin. Rules: docs/domain.md ("Swap mode").
 
 /** The merchant's max loss when neither the invoice nor the merchant has one (spec story 28). */
 export const DEFAULT_SWAP_MAX_LOSS_BPS = 50;
@@ -183,18 +183,6 @@ export function swapRecord(quote: SwapQuote, receiveAsset: string, recipient: st
     amount_refunded: "0",
     quote_response: quote.record,
   };
-}
-
-/** The same record as `$set` paths under `prefix` (e.g. "swap."). */
-export function swapRecordFields(
-  prefix: string,
-  quote: SwapQuote,
-  receiveAsset: string,
-  recipient: string,
-): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(swapRecord(quote, receiveAsset, recipient)).map(([field, value]) => [`${prefix}${field}`, value]),
-  );
 }
 
 /** The merchant's max loss for this invoice's swaps, in basis points (50-500). */
