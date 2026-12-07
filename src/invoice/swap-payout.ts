@@ -217,8 +217,8 @@ export async function hintSwapStart(swap: SwapPort, ref: SwapRef, txid: string):
 }
 
 /** The refund address the provider was given, from its saved quote. */
-export function refundToOf(quoteResponse: unknown): string | undefined {
-  const request = (quoteResponse as { quoteRequest?: { refundTo?: unknown } } | null)?.quoteRequest;
+export function refundToOf(savedQuote: unknown): string | undefined {
+  const request = (savedQuote as { quoteRequest?: { refundTo?: unknown } } | null)?.quoteRequest;
   return typeof request?.refundTo === "string" && request.refundTo ? request.refundTo : undefined;
 }
 

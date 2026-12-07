@@ -36,8 +36,8 @@ describe("USD-priced amounts", () => {
             getUsdToFiat: noFx,
             now: 0,
           });
-          assert.notEqual(now, "price_unavailable");
-          assert.equal(now !== "price_unavailable" && now.amount, before!.paymentUnits, `${amount} USD in ${coin} at ${price}`);
+          assert.notEqual(typeof now, "string");
+          assert.equal(typeof now !== "string" && now.amount, before!.paymentUnits, `${amount} USD in ${coin} at ${price}`);
         }
       }
     }

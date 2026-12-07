@@ -219,6 +219,69 @@ function onlyInModule({ names = [], calls = [], textPrefixes = [], message }) {
   };
 }
 
+function allOf(...rules) {
+  const messages = {};
+  rules.forEach((rule, index) => {
+    for (const [id, text] of Object.entries(rule.meta.messages)) messages[`${id}${index}`] = text;
+  });
+  return {
+    meta: { type: "problem", schema: [], messages },
+    create(context) {
+      const merged = {};
+      rules.forEach((rule, index) => {
+        const visitors = rule.create({
+          physicalFilename: context.physicalFilename,
+          report: (descriptor) => context.report({ ...descriptor, messageId: `${descriptor.messageId}${index}` }),
+        });
+        for (const [key, visit] of Object.entries(visitors)) {
+          const earlier = merged[key];
+          merged[key] = earlier
+            ? (node) => {
+                earlier(node);
+                visit(node);
+              }
+            : visit;
+        }
+      });
+      return merged;
+    },
+  };
+}
+
+function noHttpReplies({ typeNames, message }) {
+  return {
+    meta: {
+      type: "problem",
+      schema: [],
+      messages: { forbidden: `"{{ name }}" is not allowed here. ${message}` },
+    },
+    create(context) {
+      return {
+        TSTypeReference(node) {
+          if (node.typeName.type === "Identifier" && typeNames.includes(node.typeName.name)) {
+            context.report({ node, messageId: "forbidden", data: { name: node.typeName.name } });
+          }
+        },
+        CallExpression(node) {
+          const callee = node.callee;
+          if (callee.type !== "MemberExpression") return;
+          const method = staticName(callee.property, callee.computed);
+          const first = node.arguments[0];
+          if (method === "sendStatus" || (method === "status" && first?.type === "Literal" && typeof first.value === "number")) {
+            context.report({ node: callee.property, messageId: "forbidden", data: { name: `.${method}(` } });
+          }
+        },
+      };
+    },
+  };
+}
+
+const ROUTES_QUOTE_VIA_COIN_QUOTE =
+  "A route prices an invoice in a coin only through src/invoice/coin-quote.ts (quoteInvoice, coinsAtLeastMinimum), and answers each QuoteRefusal in one exhaustive switch. Don't rebuild the price, payer-pays, minimum or deposit steps in a route.";
+
+const NO_HTTP_IN_INVOICE =
+  "Invoice and pricing code must not know about HTTP: return a value (coin-quote.ts returns a typed QuoteRefusal) and let the route turn it into a status code and error body.";
+
 export default {
   meta: { name: "architecture" },
   rules: {
@@ -251,6 +314,24 @@ export default {
       message:
         "Only src/invoice/deposit-payout.ts keeps the late-payment note (reviewNote), and only the TON adapter writes one. Write review notes with reviewNote(current, text).",
     }),
+    "invoice-without-http": allOf(
+      forbidImports({ modules: ["express"], folders: ["src/routes", "src/middleware"], message: NO_HTTP_IN_INVOICE }),
+      noHttpReplies({ typeNames: ["Response", "Request", "NextFunction", "RequestHandler"], message: NO_HTTP_IN_INVOICE }),
+    ),
+    "routes-quote-via-coin-quote": allOf(
+      forbidImports({
+        files: [
+          "src/invoice/payer-pays",
+          "src/invoice/minimum-amount",
+          "src/invoice/new-deposit",
+          "src/invoice/network-cost",
+          "src/invoice/price.function",
+          "src/invoice/fx-rates",
+        ],
+        message: ROUTES_QUOTE_VIA_COIN_QUOTE,
+      }),
+      onlyInModule({ names: ["lockPrice"], message: ROUTES_QUOTE_VIA_COIN_QUOTE }),
+    ),
     "payout-via-deposit-payout": onlyInModule({
       names: ["payoutSplit", "payIntoSwap", "seenDelivery", "hintSwapStart"],
       calls: [{ method: "payout" }],
