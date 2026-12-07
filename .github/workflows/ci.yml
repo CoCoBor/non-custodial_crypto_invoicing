@@ -19,18 +19,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
-    services:
-      mongo:
-        image: mongo:8.0.28
-        ports:
-          - 127.0.0.1:27018:27017
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'quit(db.runCommand({ ping: 1 }).ok ? 0 : 2)'"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-
     steps:
+      - name: start MongoDB
+        run: |
+          uname -r
+          cat /proc/version_signature || true
+          docker run -d --name merchant-test-mongo -p 127.0.0.1:27018:27017 mongo:8.0.38
+          deadline=$((SECONDS + 60))
+          until docker exec merchant-test-mongo mongosh --quiet --eval 'quit(db.runCommand({ ping: 1 }).ok ? 0 : 2)' >/dev/null 2>&1; do
+            if (( SECONDS >= deadline )); then
+              docker logs merchant-test-mongo
+              exit 1
+            fi
+            sleep 1
+          done
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
